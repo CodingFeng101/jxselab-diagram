@@ -23,7 +23,7 @@ Use no colours outside this table (white `#FFFFFF` is allowed for backgrounds an
 
 - Font `Microsoft YaHei` on every text (`fontFamily=Microsoft YaHei;`).
 - Bold (`fontStyle=1`) for titles, node names and key numbers; regular for descriptions.
-- Size steps: title 30–36 · section 24–26 · node name 17–19 · description 15–16. Keep one size per role.
+- Size steps: title 30–36 · section 24–26 · node name 20–22 · description 16–18. Keep one size per role. The compact script never changes font sizes.
 
 ## Shapes
 
@@ -50,13 +50,15 @@ Use no colours outside this table (white `#FFFFFF` is allowed for backgrounds an
 
 The team wants full, tight diagrams — short arrows, text that fills its box, strict alignment. These spacing values override the 40px gaps in `references/layout-rules.md`.
 
-You choose the arrangement (which boxes sit in which row and column), the text and the font sizes. Exact sizes and coordinates are computed by `scripts/compact-layout.mjs` (see SKILL.md step 9), so rough positions are fine:
+You choose the arrangement, the text and the font sizes; `scripts/compact-layout.mjs` (SKILL.md step 9) then tidies it the way the team does by hand, so rough positions are fine:
 
-- Place boxes on a clear grid: boxes in one row share roughly one y, boxes in one column roughly one x. The script snaps them to shared tracks with 28px gaps.
-- Node text 20–24px. Boxes stretched wider than their text (to line up with a row) get a bigger font from the script, up to 24px for body text, so text fills about 80% of the box.
-- Break long lines by meaning with `<br>` (at a comma or between phrases), 1–3 balanced lines. Lines without `<br>` are broken at punctuation by the script.
-- Cells meant to touch (table cells, stacked list rows) should touch in your draft; the script keeps them touching.
-- Containers only need to enclose their children; the script makes them hug with 14px padding.
+- Draw the diagram as a rectangle of rows (portrait) or of columns inside rows (landscape). Shapes whose y-ranges overlap form a row; shapes stacked inside one slot of a row form a column; a shape drawn around others is their container.
+- The script shrinks every box until its text fills about 90% of the width. The row that then needs the most width sets the width of the whole diagram; every other row is stretched to it, so all left and right edges line up. Boxes of one style in a row share the width equally; otherwise the widest box takes the extra.
+- Heights hug the text; boxes in one row share one height. Rows with the same make-up (label | value rows in a card) share column widths, and the rows of two side-by-side cards of the same style line up.
+- Gaps: 24px, 48px where an arrow runs, 10px next to plain caption text.
+- A lone small box placed under one node of the row above (a side note, e.g. a problem under a flow step) stays under that node instead of becoming a row of its own.
+- Lines longer than 16 characters are split at the punctuation mark nearest the middle, but only in boxes that must be that narrow; boxes stretched wide keep their original lines. Break by meaning with `<br>` yourself where there is no punctuation. Plain caption text (no fill) wraps on its own and never sets the width.
+- If `check-layout.mjs` reports an error after compacting (e.g. an edge through a shape), change the arrangement in the draft (move or reorder that shape) and compact again; do not hand-edit the compacted coordinates.
 - Load the result with `scripts/load-as-saved.mjs` so the editor's layout correction does not widen the gaps again.
 
 ## Rules
