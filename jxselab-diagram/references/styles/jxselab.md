@@ -48,6 +48,7 @@ Shapes: `rounded=1;arcSize=8;strokeColor=none;` — no shadows, gradients, 3D or
 ## Examples
 
 - `examples/promo-table-page.drawio` (+ `.png`): portrait promo page — title bar with logo, KPI strip, table with status pills, closing bar. Copy its cell styles rather than inventing new ones.
+- `examples/flowchart.drawio` (+ `.png`): `flow-right` flowchart — navy start node, card steps with a grey second line, decision rhombus, teal-soft output, problem-colour issue node, dashed feedback edge with label.
 
 ## Rules
 
