@@ -1,9 +1,9 @@
 ---
-name: diagram-skill
+name: infographic-skill
 description: Create and edit draw.io diagrams in a live draw.io editor the user can also edit by hand; every model change starts from the user's latest saved version. Shown in the conversation where the host renders MCP App widgets, otherwise opened by the agent in the built-in browser or the user's default browser. Use for new diagrams, local XML edits, shape-library diagrams, and truncated XML continuation.
 ---
 
-# Diagram Skill
+# Infographic Skill
 
 ## Trigger
 

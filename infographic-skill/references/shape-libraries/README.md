@@ -1,6 +1,6 @@
 # Draw.io Shape Libraries
 
-This directory is part of `diagram-skill` and is intended to be self-contained.
+This directory is part of `infographic-skill` and is intended to be self-contained.
 
 When the skill folder is copied out on its own, these Markdown files remain available as the local reference set for specialized draw.io libraries.
 
