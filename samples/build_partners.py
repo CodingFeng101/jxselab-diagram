@@ -22,9 +22,12 @@ def t(s, size, color, bold=False):
 
 y = M
 # header bar
-box(M, y, W - 2 * M, 130, t("9家企业，8类场景，形成产业实践基础", 36, "#FFFFFF", True) + "<br>" +
-    t("应用证明、结题交付与正式应用，提供可核验的实践依据", 20, "#D5E3EC"),
+box(M, y, W - 2 * M, 130, t("9家企业，8类场景，形成产业实践基础", 36, "#FFFFFF", True) +
+    '<div style="margin-top:10px">' + t("应用证明、结题交付与正式应用，提供可核验的实践依据", 20, "#D5E3EC") + "</div>",
     f"rounded=1;arcSize=12;fillColor={NAVY};strokeColor=none;align=center;verticalAlign=middle;")
+import base64
+logo = base64.b64encode((Path(__file__).parent.parent / "jxselab-diagram/assets/logo-on-dark.png").read_bytes()).decode()
+box(M + 22, y + 17, 96, 96, "", f"shape=image;image=data:image/png,{logo};aspect=fixed;imageAspect=1;")
 y += 130 + 30
 
 # KPI strip

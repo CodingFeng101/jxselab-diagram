@@ -24,7 +24,7 @@ Shapes: `rounded=1;arcSize=8;strokeColor=none;` — no shadows, gradients, 3D or
 
 - Portrait page: width 1200. Landscape: 1600 × 900. Plain diagrams: content decides.
 - Outer margin 25, block gap 30, card padding 20–24.
-- Brand (optional): the team logo icon (`assets/logo-icon.svg`, embed as an image cell) at the left of the title bar, 64 px.
+- Brand: the team emblem. On a navy title bar use `assets/logo-on-dark.png`; on white use `assets/logo.png`. Place it at the left of the title bar, 90–100 px, vertically centred, and keep the title centred on the bar. Embed as an image cell: `shape=image;image=data:image/png,<base64>;` (no `;base64` — `;` separates style keys). Without room for it, put `assets/logo.png` at 60 px bottom-right of the page.
 
 ## Nodes and edges (flowcharts, architecture, trees, mind maps)
 
