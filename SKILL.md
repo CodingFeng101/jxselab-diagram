@@ -1,26 +1,25 @@
 ---
 name: jxselab-diagram
-description: Create and edit draw.io diagrams in the JXSE Lab (江西智能软件工程团队) house style — flowcharts, architecture, promo/infographic pages, tables — in a live draw.io editor the user can also edit by hand; every model change starts from the user's latest saved version. Shown in the conversation where the host renders MCP App widgets, otherwise opened by the agent in the built-in browser or the user's default browser. Use for new diagrams, local XML edits, shape-library diagrams, and truncated XML continuation.
+description: Create and edit draw.io diagrams in the JXSE Lab (江西智能软件工程团队) colour and type style, in a live draw.io editor the user can also edit by hand; every model change starts from the user's latest saved version. Shown in the conversation where the host renders MCP App widgets, otherwise opened by the agent in the built-in browser or the user's default browser. Use for new diagrams, local XML edits, shape-library diagrams, and truncated XML continuation.
 ---
 
 # JXSE Lab Diagram
 
 ## Trigger
 
-Use when the user asks for a diagram, infographic, promo page, flowchart, architecture diagram, network diagram, ER diagram, BPMN diagram, or a cloud/infrastructure diagram, or mentions draw.io, diagrams.net, drawio, or a `.drawio` file.
+Use when the user asks for a diagram, flowchart, architecture diagram, network diagram, ER diagram, BPMN diagram, or a cloud/infrastructure diagram, or mentions draw.io, diagrams.net, drawio, or a `.drawio` file.
 
 ## Order
 
 1. Classify the request.
-2. Read the required references, always including `references/styles/jxselab.md` (the house style: colours, type, node/edge styles, page components, rules). Every diagram uses it unless the user asks for another style.
-3. Ask the orientation before drawing a new diagram: 横向 (landscape — slides, flows reading left to right, `flow-right`, 1600 × 900 page) or 纵向 (portrait — long promo pages, top-down flows, `flow-down`, 1200 wide). Ask it as one short question and wait for the answer. Skip the question only when the user already said it (横版/竖版/横向/纵向/landscape/portrait, or a target like PPT 页面 = 横向, 长图/海报 = 纵向), or for an edit of an existing diagram, which keeps its orientation.
-4. Plan: in 1–3 sentences, say what the diagram shows, its layout kind, its groups and its main flow (for an edit, what changes and why). Show the plan to the user.
-5. Produce draw.io XML for new diagrams, or add/update/delete cell operations for local edits.
-6. Write the XML to a `.drawio` file (a scratch file if file writes are limited).
-7. Validate the structure with `scripts/validate-drawio-xml.mjs`.
-8. Check the layout with `scripts/check-layout.mjs`. Fix every error it reports and run it again, keeping the arrangement while fixing.
-9. Open the editor (see "Reaching the editor") with the absolute active workspace as `projectDir`, or reuse the one already open. Read `get_diagram_state` before editing.
-10. Use `set_diagram_xml` for new diagrams or explicit relayouts, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
+2. Read the required references, always including `references/styles/jxselab.md`: the team style (colours, fonts, shape and edge styles). It constrains only how shapes look, never the layout, which follows the usual layout rules.
+3. Plan: in 1–3 sentences, say what the diagram shows, its layout kind, its groups and its main flow (for an edit, what changes and why). Show the plan to the user.
+4. Produce draw.io XML for new diagrams, or add/update/delete cell operations for local edits.
+5. Write the XML to a `.drawio` file (a scratch file if file writes are limited).
+6. Validate the structure with `scripts/validate-drawio-xml.mjs`.
+7. Check the layout with `scripts/check-layout.mjs`. Fix every error it reports and run it again, keeping the arrangement while fixing.
+8. Open the editor (see "Reaching the editor") with the absolute active workspace as `projectDir`, or reuse the one already open. Read `get_diagram_state` before editing.
+9. Use `set_diagram_xml` for new diagrams or explicit relayouts, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
 
 ## Reaching the editor
 
