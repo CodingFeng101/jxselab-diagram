@@ -50,13 +50,14 @@ Use no colours outside this table (white `#FFFFFF` is allowed for backgrounds an
 
 The team wants full, tight diagrams — short arrows, text that fills its box, strict alignment. These spacing values override the 40px gaps in `references/layout-rules.md`.
 
-- Gap between neighbouring shapes: 24–32px, so arrows stay short. Gap between groups: 24–40px.
-- Box size follows its text: width = longest line + 2 × 8–12px padding; height = lines × 1.4 × font size + 2 × 10px. No empty bands inside boxes.
-- Node text 20–24px; it should fill about 70–85% of the box width. Prefer a bigger font over a bigger box.
-- Break lines by meaning with `<br>` (at a comma or between phrases), 1–3 balanced lines; never let draw.io break a word mid-phrase.
-- Strict grid: every column shares one x and one width, every row one y and one height; all gaps in a diagram are equal.
-- Containers hug their content: padding 12–16px, title row only as tall as its text.
-- Load the result with `scripts/load-as-saved.mjs` (see SKILL.md) so the layout correction does not widen the gaps again.
+You choose the arrangement (which boxes sit in which row and column), the text and the font sizes. Exact sizes and coordinates are computed by `scripts/compact-layout.mjs` (see SKILL.md step 9), so rough positions are fine:
+
+- Place boxes on a clear grid: boxes in one row share roughly one y, boxes in one column roughly one x. The script snaps them to shared tracks with 28px gaps.
+- Node text 20–24px. The script shrinks boxes to fit their text but never enlarges the font, so pick the size up front; prefer a bigger font over a bigger box.
+- Break long lines by meaning with `<br>` (at a comma or between phrases), 1–3 balanced lines. Lines without `<br>` are broken at punctuation by the script.
+- Cells meant to touch (table cells, stacked list rows) should touch in your draft; the script keeps them touching.
+- Containers only need to enclose their children; the script makes them hug with 14px padding.
+- Load the result with `scripts/load-as-saved.mjs` so the editor's layout correction does not widen the gaps again.
 
 ## Rules
 

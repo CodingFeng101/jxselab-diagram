@@ -16,6 +16,7 @@ const input = arg('input');
 if (!input) { console.error('Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--gap 28] [--pad 14]'); process.exit(2); }
 const output = arg('output', input);
 const GAP = Number(arg('gap', 28));        // gutter between neighbouring boxes
+const TGAP = Number(arg('text-gap', 10));  // gutter between plain text cells (list rows)
 const PAD = Number(arg('pad', 14));        // container inner padding
 const PADX = Number(arg('padx', 14));      // text padding inside a box, left/right
 const PADY = Number(arg('pady', 10));      // text padding inside a box, top/bottom
@@ -107,12 +108,16 @@ function measure(c) {
 }
 
 // ---------- needed size of a leaf ----------
+function isPlainText(c) {
+  const st = styleMap(c.style);
+  return st.text === true || st.strokeColor === 'none' && (!st.fillColor || st.fillColor === 'none');
+}
 function leafSize(c) {
   const st = styleMap(c.style);
   if (st.shape === 'image' || st.image || /mxgraph\./.test(st.shape || '') && !c.value.trim()) return { w: c.w, h: c.h, fixed: true };
   const t = measure(c);
   if (!t) return { w: c.w, h: c.h, fixed: true };                     // dots, lines, empty boxes
-  const isText = st.text === true || st.strokeColor === 'none' && (!st.fillColor || st.fillColor === 'none');
+  const isText = isPlainText(c);
   const px = isText ? 2 : PADX; const py = isText ? 2 : PADY;
   let w = Math.ceil(t.w + 2 * px); let h = Math.ceil(t.h + 2 * py);
   if (st.rhombus || st.shape === 'rhombus') { w = Math.ceil(t.w * 1.6 + 2 * px); h = Math.ceil(t.h * 1.9 + 2 * py); }
@@ -173,7 +178,10 @@ function tracks(items, lo, hi, need, equalize = false) {
   const mapEnd = (e) => { for (let t = e - 1; t >= 0; t--) if (map.has(t)) return map.get(t) + 1; return 1; };
   for (const it of items) { it.k0 = mapStart(it.s0); it.k1 = Math.max(it.k0 + 1, mapEnd(it.s1)); }
   const size = new Array(keep.length).fill(0);
-  const gapAt = (i) => (gutterBefore[i] ? GAP : 0);
+  // gutters between plain text cells only (list rows inside a card) are tight
+  const looseAt = keep.map(() => false);
+  for (const it of items) if (!it.text) { looseAt[it.k0] = true; if (it.k1 < keep.length) looseAt[it.k1] = true; }
+  const gapAt = (i) => (gutterBefore[i] ? (looseAt[i] ? GAP : TGAP) : 0);
   const spanGaps = (a, b) => { let g = 0; for (let i = a + 1; i < b; i++) g += gapAt(i); return g; };
   for (const it of [...items].sort((a, b) => (a.k1 - a.k0) - (b.k1 - b.k0))) {
     const cur = size.slice(it.k0, it.k1).reduce((a, b) => a + b, 0) + spanGaps(it.k0, it.k1);
@@ -205,7 +213,7 @@ function layoutXY(node) {
       need = { w: Math.max(sub.w, t ? t.w : 0) + 2 * PAD, h: sub.h + c.title + 2 * PAD };
     } else { need = leafSize(c); fixed = !!need.fixed; }
     const r = abs.get(c.id);
-    return { c, r: { x: r.x, y: r.y, w: r.w, h: r.h }, need, fixed };
+    return { c, r: { x: r.x, y: r.y, w: r.w, h: r.h }, need, fixed, text: !sub && !fixed && isPlainText(c) };
   });
   let W = tracks(items, 'x', 'w', (it) => it.need.w, true);
   for (const it of items) { it.nx = it.start; it.nw = it.size; }
