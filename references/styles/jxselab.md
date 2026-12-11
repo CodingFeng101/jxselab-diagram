@@ -1,7 +1,7 @@
 # Style: jxselab(江西智能软件工程团队)
 
 The team's visual style. It sets only how things look — colours, fonts, shape and edge styles.
-It does not set layout, orientation, page size or which components to use: those follow `references/layout-rules.md` and the request.
+It does not set the arrangement, orientation, page size or which components to use: those follow `references/layout-rules.md` and the request. It does set spacing density (below).
 
 ## Colours (draw.io style values)
 
@@ -46,6 +46,18 @@ Use no colours outside this table (white `#FFFFFF` is allowed for backgrounds an
 - Feedback / optional: the same plus `dashed=1;`.
 - Labels: 15, ink-2, `labelBackgroundColor=#FFFFFF;`.
 
+## Density and alignment
+
+The team wants full, tight diagrams — short arrows, text that fills its box, strict alignment. These spacing values override the 40px gaps in `references/layout-rules.md`.
+
+- Gap between neighbouring shapes: 24–32px, so arrows stay short. Gap between groups: 24–40px.
+- Box size follows its text: width = longest line + 2 × 8–12px padding; height = lines × 1.4 × font size + 2 × 10px. No empty bands inside boxes.
+- Node text 20–24px; it should fill about 70–85% of the box width. Prefer a bigger font over a bigger box.
+- Break lines by meaning with `<br>` (at a comma or between phrases), 1–3 balanced lines; never let draw.io break a word mid-phrase.
+- Strict grid: every column shares one x and one width, every row one y and one height; all gaps in a diagram are equal.
+- Containers hug their content: padding 12–16px, title row only as tall as its text.
+- Load the result with `scripts/load-as-saved.mjs` (see SKILL.md) so the layout correction does not widen the gaps again.
+
 ## Rules
 
 1. Navy is the strongest emphasis: use it sparingly (a few shapes at most).
@@ -57,5 +69,6 @@ Use no colours outside this table (white `#FFFFFF` is allowed for backgrounds an
 
 Show the style only; their layouts are not templates.
 
-- `examples/flowchart.drawio` (+ `.png`): a flowchart.
+- `examples/compact-flow.drawio` (+ `.png`): the target density — short arrows, full text, strict grid.
+- `examples/flowchart.drawio` (+ `.png`): a flowchart (colours and shape roles).
 - `examples/promo-table-page.drawio` (+ `.png`): a promo page with a table.

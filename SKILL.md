@@ -12,14 +12,16 @@ Use when the user asks for a diagram, flowchart, architecture diagram, network d
 ## Order
 
 1. Classify the request.
-2. Read the required references, always including `references/styles/jxselab.md`: the team style (colours, fonts, shape and edge styles). It constrains only how shapes look, never the layout, which follows the usual layout rules.
+2. Read the required references, always including `references/styles/jxselab.md`: the team style (colours, fonts, shape and edge styles). It constrains how shapes look and how tight they sit (short gaps, full text, strict grid); the arrangement itself follows the usual layout rules.
 3. Plan: in 1–3 sentences, say what the diagram shows, its layout kind, its groups and its main flow (for an edit, what changes and why). Show the plan to the user.
 4. Produce draw.io XML for new diagrams, or add/update/delete cell operations for local edits.
 5. Write the XML to a `.drawio` file (a scratch file if file writes are limited).
 6. Validate the structure with `scripts/validate-drawio-xml.mjs`.
 7. Check the layout with `scripts/check-layout.mjs`. Fix every error it reports and run it again, keeping the arrangement while fixing.
 8. Open the editor (see "Reaching the editor") with the absolute active workspace as `projectDir`, or reuse the one already open. Read `get_diagram_state` before editing.
-9. Use `set_diagram_xml` for new diagrams or explicit relayouts, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
+9. Load the diagram without layout correction, because the correction widens gaps to 40px and stretches boxes, which breaks the compact style:
+   `node <skill-dir>/scripts/load-as-saved.mjs --project <projectDir> --input <file>.drawio`, then reload the open editor page (navigate to its URL again) and read `get_diagram_state`; its revision is the new one. For a change to an existing diagram, write the whole updated XML and load it the same way. Use `set_diagram_xml` / `edit_diagram` (step 10) only when the user asks for automatic layout.
+10. Use `set_diagram_xml` for new diagrams or explicit relayouts, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
 
 ## Reaching the editor
 
@@ -133,6 +135,7 @@ The scripts live in this skill's own folder and need only Node, with no install 
 
 - `scripts/validate-drawio-xml.mjs`: structure (root cells, unique ids, parents, edge ends)
 - `scripts/check-layout.mjs`: layout (overlaps, groups, edges through shapes, text fit); prints a score and exits 1 on errors
+- `scripts/load-as-saved.mjs`: load a .drawio into the editor as a saved version, without layout correction
 - `scripts/build-drawio-url.mjs`
 - `vendor/pako_deflate.min.cjs` (compression only, no install step)
 
