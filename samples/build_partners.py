@@ -1,4 +1,4 @@
-"""Generate samples/partners.drawio: the '9家企业，8类场景' page in team-navy-teal style."""
+"""Generate samples/partners.drawio: the '9家企业，8类场景' page in jxselab style."""
 from pathlib import Path
 from xml.sax.saxutils import escape
 

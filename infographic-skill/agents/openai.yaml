@@ -1,7 +1,0 @@
-interface:
-  display_name: "Infographic Skill"
-  short_description: "Create and edit draw.io diagrams in the native Codex canvas"
-  default_prompt: "Use $infographic-skill to open the native draw.io canvas and create or edit my diagram."
-
-policy:
-  allow_implicit_invocation: true
