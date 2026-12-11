@@ -1,10 +1,11 @@
 # jxselab-diagram
 
-江西智能软件工程团队(JXSE Lab)的画图 skill:基于 draw.io 画图 skill(复制自 CanvasAnvil,在此独立演进),
-加入团队统一风格,流程图、架构图、宣传长图、表格都按同一套风格出图。
+江西智能软件工程团队(JXSE Lab)的画图 skill:draw.io 实时编辑器 + 团队统一风格。
+流程图、架构图、宣传长图、表格都按同一套风格出图;画新图前先问横向还是纵向。
 
-- `jxselab-diagram/`                      skill 本体(可直接复制到其他项目使用)
-- `jxselab-diagram/references/styles/jxselab.md`  风格:配色、字号、节点/连线样式、页面组件、规则
-- `brand/`                                logo 候选
-- `samples/`                              样例生成脚本(输出到 skill 的 references/styles/examples/)
-- `reference-images/`                     风格来源的 5 张原图(含真实信息,勿公开)
+使用:把本仓库整个文件夹放进 Agent 的 skills 目录,需要 Node 20+。入口见 `SKILL.md`。
+
+- `references/styles/jxselab.md`:团队风格(配色、字号、节点/连线、页面组件、规则)
+- `references/styles/examples/`:样例(宣传页、流程图)
+- `assets/`:团队 logo(标准版 / 深色底版)
+- `runtime/`:编辑器与排版算法(打包自 CanvasAnvil)
