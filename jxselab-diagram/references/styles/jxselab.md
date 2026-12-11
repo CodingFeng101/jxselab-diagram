@@ -45,6 +45,10 @@ Shapes: `rounded=1;arcSize=8;strokeColor=none;` — no shadows, gradients, 3D or
 - **Step flow**: 3–4 equal white cards inside a card, teal block arrows between.
 - **Closing bar**: navy, conclusion white 28 bold + 1–2 lines.
 
+## Examples
+
+- `examples/promo-table-page.drawio` (+ `.png`): portrait promo page — title bar with logo, KPI strip, table with status pills, closing bar. Copy its cell styles rather than inventing new ones.
+
 ## Rules
 
 1. Navy only for the first and last bar of a page, or the one primary node of a diagram.

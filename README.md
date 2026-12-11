@@ -6,5 +6,5 @@
 - `jxselab-diagram/`                      skill 本体(可直接复制到其他项目使用)
 - `jxselab-diagram/references/styles/jxselab.md`  风格:配色、字号、节点/连线样式、页面组件、规则
 - `brand/`                                logo 候选
-- `samples/`                              样例(生成脚本 + .drawio + .png)
+- `samples/`                              样例生成脚本(输出到 skill 的 references/styles/examples/)
 - `reference-images/`                     风格来源的 5 张原图(含真实信息,勿公开)

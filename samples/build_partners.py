@@ -86,6 +86,6 @@ y += 170 + M
 
 xml = ('<mxGraphModel dx="0" dy="0" grid="0" gridSize="10" guides="1" page="1" pageWidth="%d" pageHeight="%d" '
        'background="#FFFFFF"><root><mxCell id="0"/><mxCell id="1" parent="0"/>%s</root></mxGraphModel>') % (W, y, "".join(cells))
-out = Path(__file__).with_name("partners.drawio")
+out = Path(__file__).parent.parent / "jxselab-diagram/references/styles/examples/promo-table-page.drawio"
 out.write_text(xml, encoding="utf-8")
 print(out, "height", y, "cells", len(cells))
