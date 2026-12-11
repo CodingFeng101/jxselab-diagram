@@ -6,9 +6,13 @@
 //      tracks like CSS grid auto-sizing, so columns share x/width, rows share y/height,
 //      and every gap is the same short gutter (touching cells, e.g. tables, stay touching),
 //   4. shrink containers (real `parent` containers and shapes drawn around others) to hug
-//      their content.
+//      their content; a container widened by its row hands the extra width to its right column,
+//   5. fill: where a box ended up wider than its text (rows stretched to the page width), grow
+//      the font (same factor for every box of one style; label/value rows in a card together;
+//      body text up to --max-font 24, titles up to --max-title 40), splitting a long line at
+//      punctuation when that lets it grow, then lay out again.
 // Edges keep their source/target/ports; waypoints are dropped so they re-route.
-// Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--gap 28] [--pad 14]
+// Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--gap 28] [--pad 14] [--fill 0.82] [--max-font 24]
 import fs from 'node:fs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -60,22 +64,26 @@ const charW = (ch) => {
 const textWidth = (s, fs) => [...s].reduce((a, ch) => a + charW(ch), 0) * fs;
 
 // split a long CJK line into balanced lines, preferring breaks after punctuation
-function balance(line) {
+function balance(line, force = 0) {
   const chars = [...line];
   const units = chars.reduce((a, ch) => a + charW(ch), 0);
-  if (units <= MAXCJK) return [line];
-  const n = Math.ceil(units / MAXCJK);
-  const target = units / n;
-  const out = []; let cur = ''; let curU = 0;
-  for (let i = 0; i < chars.length; i++) {
-    cur += chars[i]; curU += charW(chars[i]);
-    const punct = /[，、；：。,;:）)]/.test(chars[i]);
-    const left = chars.length - i - 1;
-    if (out.length < n - 1 && left > 1 && ((punct && curU >= target * 0.6) || curU >= target * 1.15)) {
-      out.push(cur); cur = ''; curU = 0;
+  if (!force && units <= MAXCJK) return [line];
+  const n = force || Math.ceil(units / MAXCJK);
+  // each break goes after the punctuation mark nearest its ideal spot, else at that spot
+  const cum = []; let u = 0; for (const ch of chars) { u += charW(ch); cum.push(u); }
+  const cuts = [];
+  for (let k = 1; k < n; k++) {
+    const goal = units * k / n; const lo = cuts.length ? cuts[cuts.length - 1] : 0;
+    let best = -1; let bd = Infinity;
+    for (let i = lo; i < chars.length - 1; i++) {
+      const d = Math.abs(cum[i] - goal);
+      if (/[，、；：。,;:）)]/.test(chars[i]) && d < units / n * 0.4 && d < bd) { bd = d; best = i + 1; }
     }
+    if (best < 0) { best = lo + 1; while (best < chars.length - 1 && cum[best - 1] < goal) best++; }
+    cuts.push(best);
   }
-  if (cur) out.push(cur);
+  const out = []; let prev = 0;
+  for (const c of [...cuts, chars.length]) { if (c > prev) out.push(chars.slice(prev, c).join('')); prev = c; }
   return out;
 }
 
@@ -104,7 +112,7 @@ function measure(c) {
   if (changed) c.value = newSegs.join(html ? '<br>' : '\n');
   const w = Math.max(...lines.map((l) => l.w));
   const h = lines.reduce((a, l) => a + l.fs * 1.4, 0);
-  return { w, h, fs: baseFs };
+  return { w, h, fs: baseFs, sizes: lines.filter((l) => l.w).map((l) => l.fs) };
 }
 
 // ---------- needed size of a leaf ----------
@@ -119,7 +127,7 @@ function leafSize(c) {
   if (!t) return { w: c.w, h: c.h, fixed: true };                     // dots, lines, empty boxes
   const isText = isPlainText(c);
   const px = isText ? 2 : PADX; const py = isText ? 2 : PADY;
-  let w = Math.ceil(t.w + 2 * px); let h = Math.ceil(t.h + 2 * py);
+  let w = Math.max(Math.ceil(t.w + 2 * px), c.minW || 0); let h = Math.ceil(t.h + 2 * py);
   if (st.rhombus || st.shape === 'rhombus') { w = Math.ceil(t.w * 1.6 + 2 * px); h = Math.ceil(t.h * 1.9 + 2 * py); }
   if (st.ellipse || st.shape === 'ellipse') { w = Math.ceil(t.w * 1.3 + 2 * px); h = Math.ceil(t.h * 1.4 + 2 * py); }
   return { w, h };
@@ -210,6 +218,7 @@ function layoutXY(node) {
     if (sub) {
       const t = measure(c);
       c.title = t ? Math.ceil(t.h + 8) : 0;
+      c.subW = sub.w;
       need = { w: Math.max(sub.w, t ? t.w : 0) + 2 * PAD, h: sub.h + c.title + 2 * PAD };
     } else { need = leafSize(c); fixed = !!need.fixed; }
     const r = abs.get(c.id);
@@ -257,20 +266,138 @@ function layoutXY(node) {
   return { w: W, h: H };
 }
 
-const origin = root.kids.length ? { x: Math.min(...root.kids.map((c) => abs.get(c.id).x)), y: Math.min(...root.kids.map((c) => abs.get(c.id).y)) } : { x: 0, y: 0 };
-const total = layoutXY(root) || { w: 0, h: 0 };
+let origin = root.kids.length ? { x: Math.min(...root.kids.map((c) => abs.get(c.id).x)), y: Math.min(...root.kids.map((c) => abs.get(c.id).y)) } : { x: 0, y: 0 };
 
 // absolute positions: content of a logical parent starts at its rect + PAD (+ title)
-const finalAbs = new Map();
+let finalAbs = new Map();
 function place(list, ox, oy) {
   for (const c of list) {
     const r = { x: ox + c.rel.x, y: oy + c.rel.y, w: c.rel.w, h: c.rel.h };
     finalAbs.set(c.id, r);
     const ks = kids.get(c.id);
-    if (ks) place(ks, r.x + PAD, r.y + PAD + (c.title || 0));
+    if (!ks) continue;
+    // a container widened by its row: its right-most column grows to fill it
+    const extra = r.w - 2 * PAD - (c.subW || 0);
+    if (extra > 1) widen(ks, c.subW, extra);
+    place(ks, r.x + PAD, r.y + PAD + (c.title || 0));
   }
 }
-place(root.kids, origin.x, origin.y);
+
+// spread extra width over the rows that reach the right edge: a row of same-style boxes
+// grows evenly, otherwise its right-most box takes it all (e.g. the text column of a card)
+function widen(ks, subW, extra) {
+  const bands = [];
+  for (const k of [...ks].sort((a, b) => a.rel.y - b.rel.y)) {
+    const b = bands.find((bd) => k.rel.y < bd.y1 - 1 && k.rel.y + k.rel.h > bd.y0 + 1);
+    if (b) { b.items.push(k); b.y1 = Math.max(b.y1, k.rel.y + k.rel.h); } else bands.push({ y0: k.rel.y, y1: k.rel.y + k.rel.h, items: [k] });
+  }
+  for (const b of bands) {
+    const row = b.items.sort((a, c) => a.rel.x - c.rel.x).filter((k) => kids.get(k.id) || !leafSize(k).fixed);
+    if (!row.length) continue;
+    const last = row[row.length - 1];
+    if (last.rel.x + last.rel.w < subW - 1) continue;
+    const even = row.length > 1 && row[0].rel.x <= 1 && row.every((k) => k.style === row[0].style);
+    if (even) row.forEach((k, i) => { k.rel.x += extra * i / row.length; k.rel.w += extra / row.length; });
+    else last.rel.w += extra;
+  }
+}
+
+// ---------- fill: grow fonts so text fills the boxes it was given ----------
+const FILL = Number(arg('fill', 0.82));      // target share of a box's inner width
+const MAXFS = Number(arg('max-font', 24));   // body text never grows past this
+const MAXTITLE = Number(arg('max-title', 40));
+const MAXSCALE = 1.6;
+// width-limited scale for one box: text must fill FILL of its inner width
+function boxScale(c, t) {
+  const r = finalAbs.get(c.id);
+  const px = isPlainText(c) ? 2 : PADX;
+  const maxFs = Math.max(...t.sizes);
+  const cap = Math.min((maxFs >= 26 ? MAXTITLE : MAXFS) / maxFs, MAXSCALE);
+  return { sc: Math.min(FILL * (r.w - 2 * px) / t.w, cap), cap };
+}
+// a long one-line segment caps the scale: split it in two when that lets the text grow
+function splitLongest(c) {
+  const html = styleMap(c.style).html === '1';
+  const sep = html ? /<br\s*\/?>/i : /\n/;
+  const segs = c.value.split(html ? /(<br\s*\/?>)/i : /(\n)/);
+  let best = -1; let bw = 0;
+  segs.forEach((g, i) => { if (sep.test(g) || /<[^>]+>/.test(g)) return; const w = textWidth(g, 1); if (w > bw && [...g].length >= 8) { bw = w; best = i; } });
+  if (best < 0) return null;
+  // break after the punctuation mark nearest the middle; never mid-phrase
+  const chars = [...segs[best].trim()]; const total = textWidth(chars.join(''), 1);
+  let cut = -1; let worst = Infinity; let u = 0;
+  chars.forEach((ch, i) => { u += charW(ch); if (i < chars.length - 1 && /[，、；：。,;:）)]/.test(ch) && Math.max(u, total - u) < worst) { worst = Math.max(u, total - u); cut = i + 1; } });
+  if (cut < 0 || worst > 0.72 * total) return null;
+  const parts = [chars.slice(0, cut).join(''), chars.slice(cut).join('')];
+  segs[best] = parts.join(html ? '<br>' : '\n');
+  return segs.join('');
+}
+function fontScales() {
+  const groups = new Map();                 // same parent + same style = same scale
+  for (const c of verts) {
+    if (kids.get(c.id)) continue;
+    const st = styleMap(c.style);
+    if (st.rhombus || st.ellipse || /rhombus|ellipse/.test(st.shape || '')) continue;
+    if (leafSize(c).fixed) continue;
+    let t = measure(c); if (!t || !t.w) continue;
+    let { sc, cap } = boxScale(c, t);
+    if (!c.splitDone && sc < cap && sc < 1.25) {
+      c.splitDone = true;
+      const v = splitLongest(c);
+      if (v) {
+        const old = c.value; c.value = v; const t2 = measure(c); const s2 = boxScale(c, t2).sc;
+        if (s2 > Math.max(sc, 1) * 1.15) { t = t2; sc = s2; } else c.value = old;
+      }
+    }
+    // plain text in one card (labels + values) scales together, judged per row
+    const r = finalAbs.get(c.id);
+    const paired = isPlainText(c) && c.lparent !== '__root' && verts.some((d) => d !== c && d.lparent === c.lparent && isPlainText(d) && !kids.get(d.id)
+      && finalAbs.has(d.id) && finalAbs.get(d.id).y < r.y + r.h - 1 && finalAbs.get(d.id).y + finalAbs.get(d.id).h > r.y + 1);
+    // cards of the same style scale alike: group by the parent's style, not the parent itself
+    const ps = c.lparent === '__root' ? '__root' : byId.get(c.lparent).style;
+    const key = paired ? `${ps}|text` : `${ps}|${c.style}`;
+    (groups.get(key) || groups.set(key, []).get(key)).push({ c, sc, t });
+  }
+  let n = 0;
+  for (const [key, g] of groups) {
+    let sc = Math.min(...g.map((x) => x.sc));
+    if (key.endsWith('|text')) {
+      // rows of label + value: their texts and gutters must fit each card's inner width
+      sc = Math.min(...g.map((x) => boxScale(x.c, x.t).cap));
+      for (const pid of new Set(g.map((x) => x.c.lparent))) {
+        const inner = finalAbs.get(pid).w - 2 * PAD;
+        const rows = [];
+        for (const x of g.filter((y) => y.c.lparent === pid)) {
+          const r = finalAbs.get(x.c.id);
+          const row = rows.find((rw) => r.y < rw.y1 - 1 && r.y + r.h > rw.y0 + 1);
+          if (row) { row.items.push(x); row.y1 = Math.max(row.y1, r.y + r.h); } else rows.push({ y0: r.y, y1: r.y + r.h, items: [x] });
+        }
+        for (const rw of rows) {
+          const tw = rw.items.reduce((a, x) => a + x.t.w + 4, 0);
+          sc = Math.min(sc, FILL * (inner - (rw.items.length - 1) * TGAP) / tw);
+        }
+      }
+    }
+    if (process.env.DEBUG_FILL) console.error(key, g.length, sc.toFixed(2));
+    if (sc < 1.08) continue;
+    for (const { c } of g) {
+      const f = (v) => Math.round(v * sc);
+      c.value = c.value.replace(/font-size:\s*(\d+(?:\.\d+)?)px/g, (m, v) => `font-size: ${f(Number(v))}px`);
+      c.style = /(^|;)fontSize=/.test(c.style) ? c.style.replace(/(^|;)fontSize=(\d+(?:\.\d+)?)/, (m, a, v) => `${a}fontSize=${f(Number(v))}`) : `${c.style.replace(/;?$/, ';')}fontSize=${f(12)};`;
+      c.styleChanged = true; n++;
+    }
+  }
+  return n;
+}
+
+let total;
+for (let pass = 0; pass < 3; pass++) {
+  total = layoutXY(root) || { w: 0, h: 0 };
+  finalAbs = new Map();
+  place(root.kids, origin.x, origin.y);
+  if (pass === 0) for (const c of verts) if (!kids.get(c.id) && finalAbs.has(c.id)) c.minW = finalAbs.get(c.id).w;  // later passes never narrow
+  if (pass === 2 || !fontScales()) break;
+}
 
 // ---------- write back ----------
 const fmt = (n) => String(Math.round(n));
@@ -289,6 +416,7 @@ for (const c of cells) {
       }
       return s;
     });
+    if (c.styleChanged && !kids.get(c.id)) text = text.replace(/(<mxCell\b[^>]*?\sstyle=")[^"]*"/, `$1${c.style}"`);
     if (kids.get(c.id) && c.title) {  // container label sits in its title band
       let st = c.style.replace(/(^|;)verticalAlign=[^;]*/g, '$1').replace(/(^|;)spacingTop=[^;]*/g, '$1');
       st = `${st.replace(/;?$/, ';')}verticalAlign=top;spacingTop=${Math.round(PAD / 2)};`.replace(/;;+/g, ';');

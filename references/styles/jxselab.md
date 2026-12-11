@@ -53,7 +53,7 @@ The team wants full, tight diagrams — short arrows, text that fills its box, s
 You choose the arrangement (which boxes sit in which row and column), the text and the font sizes. Exact sizes and coordinates are computed by `scripts/compact-layout.mjs` (see SKILL.md step 9), so rough positions are fine:
 
 - Place boxes on a clear grid: boxes in one row share roughly one y, boxes in one column roughly one x. The script snaps them to shared tracks with 28px gaps.
-- Node text 20–24px. The script shrinks boxes to fit their text but never enlarges the font, so pick the size up front; prefer a bigger font over a bigger box.
+- Node text 20–24px. Boxes stretched wider than their text (to line up with a row) get a bigger font from the script, up to 24px for body text, so text fills about 80% of the box.
 - Break long lines by meaning with `<br>` (at a comma or between phrases), 1–3 balanced lines. Lines without `<br>` are broken at punctuation by the script.
 - Cells meant to touch (table cells, stacked list rows) should touch in your draft; the script keeps them touching.
 - Containers only need to enclose their children; the script makes them hug with 14px padding.
