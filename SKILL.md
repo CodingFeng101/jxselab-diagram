@@ -15,13 +15,17 @@ Use when the user asks for a diagram, flowchart, architecture diagram, network d
 2. Read the required references, always including `references/styles/jxselab.md`: the team style (colours, fonts, shape and edge styles). It constrains how shapes look and how tight they sit (short gaps, full text, strict grid); the arrangement itself follows the usual layout rules.
 3. Plan: in 1–3 sentences, say what the diagram shows, its layout kind, its groups and its main flow (for an edit, what changes and why). Show the plan to the user.
 4. Produce draw.io XML for new diagrams, or add/update/delete cell operations for local edits.
+   Prefer one line per label or sentence. Size the draft box for a single line where space permits. Avoid manual breaks inside a sentence. Keep distinct titles, descriptions and intentional list items separate. Preserve font sizes.
 5. Write the XML to a `.drawio` file (a scratch file if file writes are limited).
 6. Validate the structure with `scripts/validate-drawio-xml.mjs`.
 7. Check the layout with `scripts/check-layout.mjs`. Fix every error it reports and run it again, keeping the arrangement while fixing.
 8. Open the editor (see "Reaching the editor") with the absolute active workspace as `projectDir`, or reuse the one already open. Read `get_diagram_state` before editing.
-9. Compact it: `node <skill-dir>/scripts/compact-layout.mjs --input <file>.drawio` tidies it into a rectangle: every box shrinks until its text fills ~90% of it, the widest row sets the diagram width, other rows stretch to it (edges aligned), heights hug the text, gaps are short (longer where arrows run). It keeps your arrangement and font sizes. Run `check-layout.mjs` again afterwards.
-   Then load the diagram without layout correction, because the correction widens gaps to 40px and stretches boxes, which breaks the compact style:
-   `node <skill-dir>/scripts/load-as-saved.mjs --project <projectDir> --input <file>.drawio`, then reload the open editor page (navigate to its URL again) and read `get_diagram_state`; its revision is the new one. For a change to an existing diagram, write the whole updated XML and load it the same way. Use `set_diagram_xml` / `edit_diagram` (step 10) only when the user asks for automatic layout.
+9. For a new diagram or a full relayout, compact, validate and load in one command:
+   `node <skill-dir>/scripts/load-as-saved.mjs --project <projectDir> --input draft.drawio --output compact.drawio`
+   Use a fresh output path. This runs `compact-layout.mjs`, validates the result and checks the layout before updating the editor. Add `--keep-breaks` when line breaks are required and `--keep-icon-layout` when the user specifies the icon position. For a required page ratio or exact page size, set the page dimensions in the draft and add `--keep-page-size`. Check the page and content bounds separately. A fixed page can have unused outer space. Never add invisible shapes to force a ratio.
+   Compare the reported draft and content sizes. If there is no reduction and whitespace warnings remain, inspect the flagged cells, group related content and retry from the draft. Keep intentional clearance for routing and user-specified spacing. Check the rendered text, aligned columns and arrow lengths even when there are no errors.
+   If the command fails, fix the cause and rerun. Never substitute the draft or a stale export. If unresolved, report the failure. Review warnings for low text fill, unnecessary wrapping, padding or gaps, including whether the spacing is needed for aligned rows or connectors. Reload the editor, read `get_diagram_state` and check the rendered result. Deliver the verified compacted revision.
+   For local edits preserve the latest manual layout and use `--input` alone on the updated XML. Use step 10 for explicit editor auto-layout.
 10. Use `set_diagram_xml` for new diagrams or explicit relayouts, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
 
 ## Reaching the editor
@@ -93,8 +97,8 @@ Do not guess undocumented shape-library prefixes or shape names.
 The editor reuses the website layout engine. New diagrams try light tidying and ELK optimization, retaining a result that meets the website score and arrangement-preservation gates. Local edits tidy only rows containing changed cells. Give the model a coherent initial layout using `references/layout-rules.md`.
 
 - Declare a layout kind and follow its arrangement: `flow-down`, `flow-right`, `flow-up`, `tree-down`, `tree-right`, `mindmap`, `swimlane`, `sequence`, `timeline`, `free`, or `auto` when none of them fits or you are unsure (the editor then picks the correction itself).
-- Shapes in one rank share a centre line exactly. Shapes with the same role share a size.
-- Leave 40px or more between shapes and between groups.
+- Shapes in one rank share a centre line exactly. Align the centres of repeated card columns across sections. Use equal widths for similar labels and content-based widths for very different lengths.
+- Keep modules close together. Start with 20px for straight arrows, 8px between unconnected boxes and 5px next to captions. Follow `references/styles/jxselab.md` for routed edges. Inspect arrowheads and text at actual size.
 - Put the title above the drawing and legends below it.
 - Use orthogonal edges, and normally no ports or waypoints.
 - Hand over only a diagram the layout check passes with no errors.

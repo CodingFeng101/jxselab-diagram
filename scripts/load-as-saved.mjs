@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Load a .drawio file into the editor's saved state as-is, the way a manual save is stored,
 // so the website layout correction does not move or resize anything (used for compact diagrams).
-// Usage: node load-as-saved.mjs --project <projectDir> --input <file.drawio>
+// Usage: node load-as-saved.mjs --project <projectDir> --input <file.drawio> [--output <compacted.drawio>] [--keep-breaks] [--keep-icon-layout] [--keep-page-size]
 // Then reload the open editor page; get_diagram_state returns the new revision.
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { checkLayout } from './check-layout.mjs';
 
 const arg = (name) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -17,7 +20,16 @@ if (!projectDir || !input) {
   process.exit(2);
 }
 
-let xml = fs.readFileSync(input, 'utf8').trim();
+const output = arg('output');
+if (output) {
+  if (path.resolve(input) === path.resolve(output)) throw new Error('Use separate draft and compacted files.');
+  const script = fileURLToPath(new URL('./compact-layout.mjs', import.meta.url));
+  const flags = ['--keep-breaks', '--keep-icon-layout', '--keep-page-size'].filter(flag => process.argv.includes(flag));
+  execFileSync(process.execPath, [script, '--input', input, '--output', output, ...flags], { stdio: ['ignore', 2, 2] });
+  const validate = fileURLToPath(new URL('./validate-drawio-xml.mjs', import.meta.url));
+  execFileSync(process.execPath, [validate, '--input', output, '--quiet']);
+}
+let xml = fs.readFileSync(output || input, 'utf8').trim();
 if (!xml.startsWith('<mxfile')) {
   if (!xml.startsWith('<mxGraphModel')) {
     console.error('Input must be <mxfile> or <mxGraphModel> XML.');
@@ -25,6 +37,10 @@ if (!xml.startsWith('<mxfile')) {
   }
   xml = `<mxfile><diagram name="Page-1" id="page-1">${xml}</diagram></mxfile>`;
 }
+
+const report = checkLayout(xml);
+if (report.issues.length) console.error(JSON.stringify(report));
+if (report.errors) process.exit(1);
 
 const dir = path.join(path.resolve(projectDir), 'diagram');
 const stateFile = path.join(dir, 'diagram.json');

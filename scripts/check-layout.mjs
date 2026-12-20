@@ -6,7 +6,7 @@
  * what it reports before handing the diagram over.
  *
  * Errors:   overlap, container-escape, container-overlap, edge-through-shape
- * Warnings: text-overflow, dangling-edge, near-miss
+ * Warnings include text overflow, unnecessary breaks, excess padding and large gaps.
  *
  * Prints each issue with the ids involved and a score (100 = clean).
  * Exits 1 when there are errors, so it can gate a pipeline; --json prints
@@ -62,6 +62,14 @@ const styleHas = (style, token) =>
   String(style || "")
     .split(";")
     .some((e) => e.trim() === token) || styleValue(style, "shape") === token;
+
+// Empty, locked page furniture can span every row without reserving its height.
+export function isBackdrop(style, value, box) {
+  if (value.trim() || styleValue(style, "image") || styleHas(style, "ellipse")) return false;
+  if (styleHas(style, "line") || (box.w <= 2 && box.h > 2)) return true;
+  return styleValue(style, "locked") === "1" && styleValue(style, "strokeColor") === "none" &&
+    /^(none|white|#fff|#ffffff)$/i.test(styleValue(style, "fillColor") || "");
+}
 
 function scanCells(xml) {
   const cells = [];
@@ -289,24 +297,35 @@ const SEVERITY = {
   "text-overflow": "warning",
   "dangling-edge": "warning",
   "near-miss": "warning",
+  "avoidable-break": "warning",
+  "excess-padding": "warning",
+  "large-gap": "warning",
+  "long-arrow": "warning",
+  "low-text-fill": "warning",
 };
 const PENALTY = { error: { each: 8, cap: 40 }, warning: { each: 2, cap: 20 } };
 
 const HINT = {
-  overlap: "move one shape so they no longer cover each other (keep 40px gaps)",
+  overlap: "move one shape so they no longer cover each other",
   "container-escape": "make the group larger or move the shape inside it",
   "container-overlap": "move the groups apart; groups side by side never overlap",
   "edge-through-shape": "move the shape off the line, or reorder the row so the edge has a clear path",
   "text-overflow": "widen the shape, add whiteSpace=wrap, or shorten the label",
   "dangling-edge": "point source and target at existing shapes",
   "near-miss": "line the two shapes up exactly (same centre x or y)",
+  "avoidable-break": "use one line unless the break is intentional",
+  "excess-padding": "reduce unused label height unless needed for row alignment",
+  "large-gap": "check whether this empty vertical gap is needed for connectors",
+  "long-arrow": "review spacing or connection points between adjacent nodes",
+  "low-text-fill": "check the label width or place its icon alongside the text if allowed",
 };
 
 export function checkLayout(xml) {
   const { shapes, edges, dangling } = readModel(xml);
   const issues = [];
   const add = (rule, ids) => issues.push({ rule, severity: SEVERITY[rule], ids });
-  const all = [...shapes.values()];
+  const endpoints = new Set(edges.flatMap(e => [e.source, e.target]));
+  const all = [...shapes.values()].filter(s => endpoints.has(s.id) || !isBackdrop(s.style, s.value, s.box));
   // Lines drawn as shapes (lifelines, dividers) and anchor points have no area.
   const thin = (s) => s.box.w <= 2 || s.box.h <= 2 || styleValue(s.style, "shape") === "line";
   const solid = all.filter((s) => !s.container && !thin(s));
@@ -340,12 +359,47 @@ export function checkLayout(xml) {
     }
   }
   for (const s of solid) if (textOverflows(s)) add("text-overflow", [s.id]);
+  const textRows = new Map();
+  for (const s of solid) {
+    const lines = labelLines(s.value);
+    if (!lines.length || /<(?!br\b)/i.test(decode(s.value))) continue;
+    const fs = Number(styleValue(s.style, "fontSize")) || 12;
+    const width = s.box.w - 2 * Number(styleValue(s.style, "spacing") || 2)
+      - Number(styleValue(s.style, "spacingLeft") || 0) - Number(styleValue(s.style, "spacingRight") || 0);
+    if (width <= 0) continue;
+    const widths = lines.map(l => textWidth(l, fs));
+    if (lines.length === 1 && widths[0] < width * 0.55) {
+      const parent = shapes.get(s.parent);
+      const siblings = parent ? all.filter(o => o.parent === s.parent && o !== s) : [];
+      const icon = siblings.length === 1 && styleHas(siblings[0].style, "image") && siblings[0].box;
+      const stacked = icon && icon.y + icon.h <= s.box.y && icon.w + widths[0] + 40 <= parent.box.w;
+      const sparse = !s.label && !styleHas(s.style, "text") && widths[0] < width * 0.35 && width - widths[0] > 80;
+      if (stacked || sparse) add("low-text-fill", [s.id]);
+    }
+    if (lines.length > 1 && /[，、；]/.test(lines.join("")) && textWidth(lines.join(""), fs) <= width)
+      add("avoidable-break", [s.id]);
+    const rows = widths.reduce((n, w) => n + Math.ceil(w / width), 0);
+    const key = [s.box.y, s.box.h].join("/");
+    const height = rows * fs * 1.25 * (styleHas(s.style, "rhombus") ? 1.9 : 1);
+    if (!textRows.has(key) || textRows.get(key).height < height) textRows.set(key, { s, height });
+  }
+  for (const { s, height } of textRows.values()) {
+    if (height < s.box.h * 0.5 && s.box.h - height > 24) add("excess-padding", [s.id]);
+  }
+  const previous = new Map();
+  for (const s of all.filter(s => !thin(s)).sort((a, b) => a.box.y - b.box.y)) {
+    const last = previous.get(s.parent);
+    if (last && s.box.y - (last.box.y + last.box.h) > 64) add("large-gap", [last.id, s.id]);
+    if (!last || s.box.y + s.box.h > last.box.y + last.box.h) previous.set(s.parent, s);
+  }
   for (const id of dangling) add("dangling-edge", [id]);
 
   for (const e of edges) {
     const s = shapes.get(e.source);
     const t = shapes.get(e.target);
     const p = edgePath(e, s.box, t.box);
+    if (p.length === 2 && !thin(s) && !thin(t) && styleValue(e.style, "endArrow") !== "none" &&
+        Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]) > 96) add("long-arrow", [e.id]);
     const ends = new Set([e.source, e.target, ...ancestors(s), ...ancestors(t)]);
     const hit = solid.find((o) => !ends.has(o.id) && p.slice(1).some((q, i) => segmentHitsBox(p[i], q, o.box)));
     if (hit) add("edge-through-shape", [e.id, hit.id]);

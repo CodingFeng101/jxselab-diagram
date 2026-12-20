@@ -8,25 +8,27 @@
 //      boxes of the same style share the extra width equally, otherwise the widest box takes it;
 //      rows with the same make-up (label | value rows in a card) share column widths,
 //   4. heights hug the text; boxes in a row share one height,
-//   5. gaps are short (24px), except where an arrow crosses them (48px), and next to plain
-//      caption text (10px).
-// Font sizes are not changed. Edges keep their source/target/ports; waypoints are dropped.
-// Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--fill 0.9] [--gap 24] [--arrow-gap 48]
+//   5. gaps are short (8px), except where an arrow crosses them (20px), and next to plain
+//      caption text (5px).
+// Regular layouts drop waypoints. Overlapping layers share a vertical mapping with their waypoints.
+// Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--keep-breaks] [--keep-icon-layout] [--keep-page-size]
 import fs from 'node:fs';
+import { isBackdrop, checkLayout } from './check-layout.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
 const input = arg('input');
-if (!input) { console.error('Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--fill 0.9] [--gap 24] [--arrow-gap 48]'); process.exit(2); }
+if (!input) { console.error('Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--fill 0.9] [--gap 8] [--arrow-gap 20]'); process.exit(2); }
 const output = arg('output', input);
 const FILL = Number(arg('fill', 0.9));         // text share of a box's width at its shortest
-const GAP = Number(arg('gap', 24));            // gap between neighbouring boxes
-const AGAP = Number(arg('arrow-gap', 48));     // gap an arrow runs through
-const TGAP = Number(arg('text-gap', 10));      // gap next to plain caption text / between list rows
-const PAD = Number(arg('pad', 14));            // container inner padding
-const PADY = Number(arg('pady', 10));          // text padding inside a box, top/bottom
+const GAP = Number(arg('gap', 8));            // gap between neighbouring boxes
+const AGAP = Number(arg('arrow-gap', 20));     // gap an arrow runs through
+const TGAP = Number(arg('text-gap', 5));      // gap next to plain caption text / between list rows
+const PAD = Number(arg('pad', 8));            // container inner padding
+const PADY = Number(arg('pady', 4));          // text padding inside a box, top/bottom
 const MINPADX = 10;                            // never less than this left/right of the text
 const MAXCJK = Number(arg('max-line', 16));    // a line longer than this (CJK chars) is split at punctuation
 const LH = 1.4;                                // line height factor
+const keepBreaks = process.argv.includes('--keep-breaks');
 
 const src = fs.readFileSync(input, 'utf8');
 
@@ -95,45 +97,47 @@ function balance(line) {
   return out;
 }
 
-// lines of a label: [{u: width in em, fs}], explicit breaks kept, long plain lines balanced
-function lines(c) {
-  if (c.lines) return c.lines;
+function availableWidth(c, width) {
+  const st = styleMap(c.style);
+  const inset = 2 * Number(st.spacing ?? 2) + Number(st.spacingLeft || 0) + Number(st.spacingRight || 0);
+  return (Math.floor(width) - inset - (inset ? 2 : 0)) / shapeFactor(c)[0];
+}
+// Keep explicit breaks. Check the draft width first, then the final aligned width.
+function lines(c, available) {
+  if (available === undefined && c.lines) return c.lines;
   const st = styleMap(c.style);
   const baseFs = Number(st.fontSize || 12);
   const html = st.html === '1';
-  const v = c.value;
+  let v = c.originalValue ??= c.value;
+  // Only join plain Chinese continuations. Preserve headings, lists and styled runs.
+  if (!keepBreaks && !/<(?!br\s*\/?>)/i.test(v) && /[，、；]/.test(v)) {
+    const joined = v.replace(/([，、；\u4e00-\u9fff])(?:<br\s*\/?>|\r?\n)(?=[\u4e00-\u9fff])/gi, '$1');
+    if (joined !== v && !/<br|\n/i.test(joined) && units(joined) * baseFs * (Number(st.fontStyle) & 1 ? BOLD : 1) <= (available ?? availableWidth(c, c.w))) v = joined;
+  }
   if (!v.trim()) return (c.lines = []);
   const segs = html ? v.split(/<br\s*\/?>|<\/div>\s*<div[^>]*>|<\/p>\s*<p[^>]*>/i) : v.split('\n');
-  const out = []; const full = []; let changed = false;
+  const out = []; let changed = false;
   const plainCell = isPlainText(c);
+  const limit = available ?? availableWidth(c, c.w);
   const boldCell = (Number(st.fontStyle || 0) & 1) === 1;
   const newSegs = segs.map((seg) => {
     const fsM = [...seg.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
     const fs = fsM.length ? Math.max(...fsM) : baseFs;
     const plain = (html ? seg.replace(/<[^>]+>/g, '') : seg).replace(/\s+/g, ' ').trim();
-    if (!plain) { out.push({ u: 0, fs: fs * 0.6 }); full.push({ u: 0, fs: fs * 0.6 }); return seg; }
-    const bold = boldCell || /<b>|<b\s|<strong|font-weight:\s*(bold|[6-9]00)/i.test(seg);
+    if (!plain) { out.push({ u: 0, fs: fs * 0.6 }); return seg; }
+    const bold = (boldCell && !/font-weight:\s*(normal|400)/i.test(seg)) || /<b>|<b\s|<strong|font-weight:\s*(bold|[6-9]00)/i.test(seg);
     // plain caption text wraps by itself; boxes get balanced breaks (only lines without inline markup)
     // a line wrapped in tags as a whole (<b>…</b>, <span style>…</span>) is split inside them
     const wrap = seg.trim().match(/^((?:<[^/][^>]*>)*)([^<]*)((?:<\/[^>]+>)*)$/);
-    const parts = !plainCell && wrap ? balance(plain) : [plain];
+    const fits = units(plain) * fs * (bold ? BOLD : 1) <= limit;
+    const parts = !keepBreaks && !plainCell && wrap && !fits ? balance(plain) : [plain];
     for (const p of parts) out.push({ u: units(p), fs, bold });
-    full.push({ u: units(plain), fs, bold });
     if (parts.length < 2) return seg;
     changed = true;
     return wrap[1] + parts.join(html ? '<br>' : '\n') + wrap[3];   // break inside the tags: line height follows their font
   });
-  // both versions are kept: split lines set the shortest width; a box that ends up wide
-  // enough keeps its original lines (see setW)
-  c.full = { lines: full, value: v };
-  if (changed) c.value = newSegs.join(html ? '<br>' : '\n');
+  c.value = changed ? newSegs.join(html ? '<br>' : '\n') : v;
   return (c.lines = out);
-}
-function unsplitIfFits(c, w) {
-  lines(c);
-  if (!c.full || c.full.value === c.value) return;
-  const tw = Math.max(0, ...c.full.lines.map((l) => l.u * l.fs * (l.bold ? BOLD : 1))) * shapeFactor(c)[0];
-  if (tw / FILL <= w) { c.lines = c.full.lines; c.value = c.full.value; }
 }
 const BOLD = 1.06;                              // bold glyphs run wider
 const textW = (c) => Math.max(0, ...lines(c).map((l) => l.u * l.fs * (l.bold ? BOLD : 1)));
@@ -161,18 +165,21 @@ const absOf = (c) => {
   abs.set(c.id, r); return r;
 };
 verts.forEach(absOf);
+const endpoints = new Set(cells.filter(c => c.edge).flatMap(e => [e.source, e.target]));
+const decor = new Set(verts.filter(c => !endpoints.has(c.id) && isBackdrop(c.style, c.value, c)));
+const content = verts.filter(c => !decor.has(c));
 const inside = (a, b) => a.x >= b.x - 2 && a.y >= b.y - 2 && a.x + a.w <= b.x + b.w + 2 && a.y + a.h <= b.y + b.h + 2 && a.w * a.h < b.w * b.h;
 const kids = new Map(); const rootKids = [];
-for (const c of verts) {
+for (const c of content) {
   const ra = abs.get(c.id); let best = null;
-  for (const d of verts) {
+  for (const d of content) {
     if (d === c) continue;
     const rd = abs.get(d.id);
     if (inside(ra, rd) && (!best || rd.w * rd.h < abs.get(best.id).w * abs.get(best.id).h)) best = d;
   }
   c.lparent = best ? best.id : null;
 }
-for (const c of verts) (c.lparent ? (kids.get(c.lparent) || kids.set(c.lparent, []).get(c.lparent)) : rootKids).push(c);
+for (const c of content) (c.lparent ? (kids.get(c.lparent) || kids.set(c.lparent, []).get(c.lparent)) : rootKids).push(c);
 
 // ---------- arrangement: stacks of rows of columns ----------
 // node: {t:'leaf'|'box'|'row'|'stack', cell?, child?, items?, ids:Set}
@@ -214,17 +221,82 @@ function stack(list) {
   return { t: 'stack', items: rows, ids: new Set(rows.flatMap((r) => [...r.ids])), key: 'stack' };
 }
 function rowOf(list) {
-  const cols = bands(list, 'x', 'w').map((g) => (g.length === 1 ? cellNode(g[0]) : stack(g)));
+  const groups = bands(list, 'x', 'w');
+  if (groups.length === 1 && list.length > 1) {
+    // Neither axis separates these layers. Never recurse on the same set.
+    layered = true;
+    return { t: 'layers', ids: new Set(list.map(c => c.id)) };
+  }
+  const cols = groups.map((g) => (g.length === 1 ? cellNode(g[0]) : stack(g)));
   if (cols.length === 1) return cols[0];
   return { t: 'row', items: cols, ids: new Set(cols.flatMap((c) => [...c.ids])), key: 'row' };
+}
+let layered = decor.size > 0;
+// Match repeated card grids by their column centres, not by cell IDs or colours.
+const cardRows = bands(rootKids.filter(c => kids.has(c.id)), 'y', 'h')
+  .map(row => row.sort((a, b) => a.x - b.x));
+const centre = c => c.x + c.w / 2;
+for (const row of cardRows) {
+  const peers = cardRows.filter(other => other.length === row.length &&
+    row.every((c, i) => Math.abs(centre(c) - centre(other[i])) <= 2));
+  const targets = row.map((c, i) => Math.max(...peers.map(other => other[i].w)));
+  const aligned = row.length > 1 && peers.length > 1 && row.every((c, i) =>
+    !i || centre(c) - centre(row[i - 1]) >= (targets[i] + targets[i - 1]) / 2 + 12);
+  if (aligned) row.forEach((c, i) => {
+    const delta = targets[i] - c.w;
+    if (!delta) return;
+    layered = true;
+    const surfaces = kids.get(c.id).filter(k => !k.value && k.w === c.w && k.parent === c.id);
+    for (const part of [c, ...surfaces]) {
+      const box = abs.get(part.id);
+      box.x -= delta / 2;
+      box.w += delta;
+    }
+  });
+  const pairs = row.map((c, i) => {
+    const children = kids.get(c.id);
+    if (children.length !== 2 || c.value || children.some(k => k.parent !== c.id || kids.has(k.id))) return;
+    const icon = children.find(k => styleMap(k.style).shape === 'image');
+    const label = children.find(k => isPlainText(k) && k.value && !/<|\n/.test(k.value));
+    if (!icon || !label || icon.y + icon.h > label.y || icon.w > 64 || icon.h > 64) return;
+    const w = aligned ? targets[i] : c.w;
+    const labelW = Math.ceil(textW(label)) + 6;
+    if (lines(label).length !== 1) return;
+    const total = icon.w + TGAP + labelW;
+    const height = Math.max(icon.h, Math.ceil(textH(label)) + 4);
+    return { c, icon, label, w, labelW, total, height };
+  });
+  if (!pairs.every(Boolean)) continue;
+  layered = true;
+  const horizontal = !process.argv.includes('--keep-icon-layout') &&
+    pairs.every(p => p.total + 2 * MINPADX <= p.w && p.height < p.icon.h + textH(p.label));
+  for (const { c, icon, label, w, labelW, total } of pairs) {
+    const box = abs.get(c.id);
+    if (!horizontal) continue;
+    const x = box.x + (w - total) / 2;
+    const mid = box.y + box.h / 2;
+    Object.assign(abs.get(icon.id), { x, y: mid - icon.h / 2 });
+    Object.assign(abs.get(label.id), { x: x + icon.w + TGAP, y: mid - label.h / 2, w: labelW });
+  }
 }
 const root = stack(rootKids);
 
 // is there an edge between two nodes (any shapes inside them)?
 const edges = cells.filter((c) => c.edge && c.source && c.target);
-const linked = (a, b) => edges.some((e) => (a.ids.has(e.source) && b.ids.has(e.target)) || (a.ids.has(e.target) && b.ids.has(e.source)));
+const linksBetween = (a, b) => edges.filter((e) => (a.ids.has(e.source) && b.ids.has(e.target)) || (a.ids.has(e.target) && b.ids.has(e.source)));
 const plainLeaf = (n) => n.t === 'leaf' && isPlainText(n.cell);
-const gapBetween = (a, b) => (linked(a, b) ? AGAP : plainLeaf(a) || plainLeaf(b) ? TGAP : GAP);
+function gapBetween(a, b) {
+  const links = linksBetween(a, b);
+  if (!links.length) return plainLeaf(a) || plainLeaf(b) ? TGAP : GAP;
+  const needsRoom = links.some(e => {
+    if (e.value.trim() || e.raw.includes('as="points"')) return true;
+    const s = abs.get(e.source), t = abs.get(e.target), st = styleMap(e.style);
+    const dx = s.x + s.w * (st.exitX ?? 0.5) - t.x - t.w * (st.entryX ?? 0.5);
+    const dy = s.y + s.h * (st.exitY ?? 0.5) - t.y - t.h * (st.entryY ?? 0.5);
+    return Math.min(Math.abs(dx), Math.abs(dy)) > 8;
+  });
+  return needsRoom ? Math.max(32, AGAP) : AGAP;
+}
 const sig = (n) => (n.t === 'row' ? n.items.map((i) => i.key).join('|') : null);
 
 // ---------- widths ----------
@@ -260,6 +332,10 @@ function topKey(row) {
 function colMins(row) {
   let ws = row.items.map(minW);
   if (row.peers) ws = ws.map((_, i) => Math.max(...row.peers.map((p) => minW(p.items[i]))));
+  // Keep the shared minimum for each column when equalisation would leave
+  // a short label with less than two thirds of the longest label's width.
+  if (row.items.every(it => it.t === 'leaf' && !isFixed(it.cell)) &&
+      Math.min(...ws) * 1.5 < Math.max(...ws)) return ws;
   const k = topKey(row);
   if (k) { const m = Math.max(...row.items.map((it, i) => (it.key === k ? ws[i] : 0))); ws = ws.map((w, i) => (row.items[i].key === k ? m : w)); }
   return ws;
@@ -277,8 +353,12 @@ function colMins(row) {
 // stretch a node to width W
 function setW(n, W) {
   n.w = W;
-  if (n.t === 'leaf' && !isPlainText(n.cell)) unsplitIfFits(n.cell, W);
-  if (n.t === 'box') unsplitIfFits(n.cell, W - 2 * PAD);
+  // Reflow each paragraph independently once aligned rows have their final widths.
+  if (n.t === 'leaf' && !isPlainText(n.cell)) {
+    n.available = availableWidth(n.cell, W);
+    lines(n.cell, n.available);
+  }
+  if (n.t === 'box') lines(n.cell, W - 2 * PAD);
   if (n.t === 'note') { n.w = Math.max(n.anchor.w, leafW(n.cell)); return; }
   if (n.t === 'box') setW(n.child, W - 2 * PAD);
   else if (n.t === 'stack') for (const r of n.items) setW(r, W);
@@ -292,11 +372,8 @@ function setW(n, W) {
       let idx = k ? n.items.map((it, i) => (it.key === k ? i : -1)).filter((i) => i >= 0) : [mins.indexOf(Math.max(...mins))];
       idx = idx.filter((i) => !(n.items[i].t === 'leaf' && isFixed(n.items[i].cell)));
       if (!idx.length) idx = [mins.indexOf(Math.max(...mins))];
-      // equal shares: level the chosen columns up to a common width first
-      const pool = idx.reduce((a, i) => a + ws[i], 0) + extra;
-      const each = pool / idx.length;
-      if (idx.every((i) => ws[i] <= each)) idx.forEach((i) => { ws[i] = each; });
-      else idx.forEach((i) => { ws[i] += extra / idx.length; });
+      const pool = idx.reduce((a, i) => a + ws[i], 0);
+      idx.forEach(i => { ws[i] += pool ? extra * ws[i] / pool : extra / idx.length; });
     }
     n.items.forEach((it, i) => setW(it, ws[i]));
     n.gaps = gs;
@@ -313,7 +390,8 @@ function ownH(n) {
     const c = n.cell;
     if (isFixed(c)) return c.h;
     if (isPlainText(c)) return Math.ceil(textH(c, n.w - 4) + 4);
-    return Math.ceil(textH(c, n.w - 2 * MINPADX) * shapeFactor(c)[1] + 2 * PADY);
+    const padding = lines(c).length > 1 ? Math.max(6, PADY) : PADY;
+    return Math.ceil(textH(c, n.available) * shapeFactor(c)[1] + 2 * padding);
   }
   if (n.t === 'box') return title(n.cell).h + needH(n.child) + 2 * PAD;
   if (n.t === 'row') return Math.max(...n.items.map(needH));
@@ -365,11 +443,81 @@ function place(n, x, y, H) {
   if (n.child) markTwins(n.child);
 })(root);
 
-const origin = rootKids.length ? { x: Math.min(...rootKids.map((c) => abs.get(c.id).x)), y: Math.min(...rootKids.map((c) => abs.get(c.id).y)) } : { x: 0, y: 0 };
-const W = minW(root);
-setW(root, W);
-const H = needH(root);
-place(root, origin.x, origin.y, H);
+const origin = verts.length ? { x: Math.min(...verts.map(c => abs.get(c.id).x)), y: Math.min(...verts.map(c => abs.get(c.id).y)) } : { x: 0, y: 0 };
+const draftW = Math.max(origin.x, ...verts.map(c => abs.get(c.id).x + abs.get(c.id).w)) - origin.x;
+const draftH = Math.max(origin.y, ...verts.map(c => abs.get(c.id).y + abs.get(c.id).h)) - origin.y;
+// Fit independent stacks from the leaves up. Keep aligned table cells on the
+// same track and leave connected subtrees to the shared coordinate map.
+function fitStack(c) {
+  const children = kids.get(c.id) || [];
+  const box = abs.get(c.id);
+  const parts = new Map(children.map(k => [k, fitStack(k)]));
+  const subtree = [c, ...Array.from(parts.values()).flat()];
+  if (!children.length || c.value.trim() || subtree.some(k => endpoints.has(k.id))) return subtree;
+  const rows = bands(children, 'y', 'h');
+  if (rows.length < 2 || rows.some(r => r.length !== 1)) return subtree;
+  // Separate columns of a matrix must not collapse their row heights independently.
+  if (children.some(k => kids.has(k.id) && abs.get(k.id).w >= box.w * 0.9)) return subtree;
+  // The first row may sit below an overhanging badge owned by a sibling.
+  let bottom = abs.get(rows[0][0].id).y;
+  for (const [k] of rows) {
+    const r = abs.get(k.id);
+    const gap = isPlainText(k) ? TGAP : GAP;
+    const shift = Math.max(0, r.y - bottom - gap);
+    for (const part of parts.get(k)) abs.get(part.id).y -= shift;
+    if (!kids.has(k.id) && k.value && isPlainText(k)) {
+      const available = availableWidth(k, r.w);
+      lines(k, available);
+      r.h = Math.min(r.h, Math.ceil(textH(k, available)) + 4);
+    }
+    bottom = r.y + r.h;
+  }
+  const siblings = kids.get(c.lparent) || rootKids;
+  const shared = siblings.some(k => k !== c && kids.has(k.id) && k.y === c.y && k.h === c.h);
+  if (!shared && box.y + box.h - bottom > GAP) box.h = bottom - box.y + PADY;
+  return subtree;
+}
+
+function compactLayers() {
+  rootKids.forEach(fitStack);
+  const ranges = [];
+  for (const c of content) {
+    const { y, h, w } = abs.get(c.id);
+    const bottom = y + h;
+    const pad = w <= 2 && h <= 2 ? Math.max(12, AGAP / 4) : PADY;
+    if (!c.value.trim() || !isPlainText(c)) ranges.push([y - pad, y + pad], [bottom - pad, bottom + pad]);
+    if (c.value.trim()) {
+      const avail = availableWidth(c, w);
+      lines(c, avail);
+      const height = Math.min(h, Math.ceil(textH(c, avail) * 1.25 / LH) + 4);
+      const align = styleMap(c.style).verticalAlign;
+      const top = y + (align === 'top' ? 0 : align === 'bottom' ? h - height : (h - height) / 2);
+      ranges.push([top - 2, top + height + 2]);
+    } else if ((!kids.has(c.id) && w > 2) || styleMap(c.style).ellipse) ranges.push([y, bottom]);
+  }
+  for (const c of decor) {
+    const { y, h } = abs.get(c.id);
+    ranges.push([y, y + Math.min(h, 1)], [y + h - Math.min(h, 1), y + h]);
+  }
+  const cuts = [];
+  let end = origin.y;
+  for (const [a, b] of ranges.sort((a, b) => a[0] - b[0])) {
+    if (a > end) cuts.push([end, a]);
+    end = Math.max(end, b);
+  }
+  const mapY = y => Math.round(y - cuts.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(y, b) - a), 0));
+  for (const c of verts) {
+    const r = abs.get(c.id);
+    c.out = { ...r, y: mapY(r.y), h: mapY(r.y + r.h) - mapY(r.y) };
+  }
+  return mapY;
+}
+const mapY = layered && compactLayers();
+const extent = (axis, size) => Math.max(...verts.map(c => c.out[axis] + c.out[size])) - origin[axis];
+const W = layered ? extent('x', 'w') : minW(root);
+if (!layered) setW(root, W);
+const H = layered ? extent('y', 'h') : needH(root);
+if (!layered) place(root, origin.x, origin.y, H);
 
 // ---------- write back ----------
 const fmt = (n) => String(Math.round(n));
@@ -388,7 +536,7 @@ for (const c of cells) {
       }
       return s;
     });
-    if (kids.get(c.id) && /(^|;)rounded=1/.test(c.style) && !/absoluteArcSize=1/.test(c.style)) {  // big boxes: fixed 16px corners
+    if (!layered && kids.get(c.id) && /(^|;)rounded=1/.test(c.style) && !/absoluteArcSize=1/.test(c.style)) {  // big boxes: fixed 16px corners
       c.style = `${c.style.replace(/(^|;)arcSize=[^;]*/g, '$1').replace(/;?$/, ';')}absoluteArcSize=1;arcSize=16;`.replace(/;;+/g, ';');
       text = setAttr(text, 'style', c.style);
     }
@@ -401,15 +549,40 @@ for (const c of cells) {
       text = setAttr(text, 'value', encode(c.value));
     }
   }
-  if (c.edge) text = text.replace(/<Array as="points">[\s\S]*?<\/Array>/, '').replace(/<mxPoint[^>]*as="(?:sourcePoint|targetPoint)"[^>]*\/>/g, '');
+  // Snap near-vertical fan-out and fan-in ports after the columns have been rounded.
+  if (c.edge && !layered && c.source && c.target) {
+    const s = byId.get(c.source)?.out, t = byId.get(c.target)?.out, st = styleMap(c.style);
+    if (s && t && st.exitY === '1' && st.entryY === '0' && !Number(st.exitDx) && !Number(st.entryDx)) {
+      const from = Math.round(s.x) + Math.round(s.w) * Number(st.exitX);
+      const to = Math.round(t.x) + Math.round(t.w) * Number(st.entryX);
+      if (Math.abs(from - to) <= 8 && from !== to) {
+        const exit = Number(st.entryX) === 0.5;
+        const box = exit ? s : t;
+        const x = ((exit ? to : from) - Math.round(box.x)) / Math.round(box.w);
+        if (x > 0 && x < 1 && (exit || Number(st.exitX) === 0.5)) {
+          const key = exit ? 'exitX' : 'entryX';
+          text = setAttr(text, 'style', c.style.replace(new RegExp(key + '=[^;]*'), key + '=' + x.toFixed(6)));
+        }
+      }
+    }
+  }
+  if (c.edge && layered) {
+    const base = abs.get(c.parent)?.y ?? 0;
+    text = text.replace(/<mxPoint\b[^>]*>/g, point => attr(point, 'as') === 'offset' ? point :
+      point.replace(/\by="([^"]+)"/, (_, y) => 'y="' + (mapY(base + Number(y)) - mapY(base)) + '"'));
+  } else if (c.edge) text = text.replace(/<Array as="points">[\s\S]*?<\/Array>/, '').replace(/<mxPoint[^>]*as="(?:sourcePoint|targetPoint)"[^>]*\/>/g, '');
   if (text !== c.raw) edits.push([c.index, c.raw.length, text]);
 }
 for (const [i, len, t] of edits.sort((a, b) => b[0] - a[0])) out = out.slice(0, i) + t + out.slice(i + len);
-out = out.replace(/pageWidth="[^"]*"/, `pageWidth="${fmt(origin.x + W + 10)}"`).replace(/pageHeight="[^"]*"/, `pageHeight="${fmt(origin.y + H + 10)}"`);
+if (!process.argv.includes('--keep-page-size')) {
+  out = out.replace(/pageWidth=(["'])[^"']*\1/, `pageWidth="${fmt(origin.x + W + (origin.x ? 10 : 0))}"`).replace(/pageHeight=(["'])[^"']*\1/, `pageHeight="${fmt(origin.y + H + (origin.y ? 10 : 0))}"`);
+}
 fs.writeFileSync(output, out);
 
 const before = verts.reduce((a, c) => a + c.w * c.h, 0);
 const after = verts.reduce((a, c) => a + (c.out ? c.out.w * c.out.h : c.w * c.h), 0);
-const draftW = Math.max(...rootKids.map((c) => abs.get(c.id).x + abs.get(c.id).w)) - origin.x;
-const draftH = Math.max(...rootKids.map((c) => abs.get(c.id).y + abs.get(c.id).h)) - origin.y;
+if (Math.round(H) >= Math.round(draftH) && Math.round(W) >= Math.round(draftW)) {
+  const remaining = checkLayout(out).issues.filter(i => ['large-gap', 'excess-padding', 'low-text-fill', 'long-arrow'].includes(i.rule));
+  if (remaining.length) console.error(JSON.stringify({ warning: 'No size reduction; review remaining whitespace', remaining }));
+}
 console.log(JSON.stringify({ output, shapes: verts.length, draft: { w: Math.round(draftW), h: Math.round(draftH) }, size: { w: Math.round(W), h: Math.round(H) }, boxAreaChange: `${Math.round((after / before - 1) * 100)}%` }));
