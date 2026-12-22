@@ -224,19 +224,22 @@ function textWidth(line, fontSize) {
 function textOverflows(s) {
   if (s.container || s.label) return false;
   if (styleValue(s.style, "verticalLabelPosition") || styleValue(s.style, "labelPosition")) return false;
-  const lines = labelLines(s.value);
-  if (!lines.length) return false;
-  const fontSize = Number(styleValue(s.style, "fontSize")) || 12;
+  const baseSize = Number(styleValue(s.style, "fontSize")) || 12;
   const inner = s.box.w - 8;
-  if (inner <= 0) return true;
   const wraps = styleValue(s.style, "whiteSpace") === "wrap";
-  let count = 0;
-  for (const line of lines) {
-    const w = textWidth(line, fontSize);
+  let height = 0;
+  // A subtitle wrapped in its own span may be much smaller than the main title.
+  for (const raw of decode(s.value).split(/<br\s*\/?>|<\/(?:div|p|li)>|\n/gi)) {
+    const line = raw.replace(/<[^>]*>/g, "").trim();
+    if (!line) continue;
+    if (inner <= 0) return true;
+    const span = raw.trim().match(/^<span\b[^>]*font-size:\s*([\d.]+)px[^>]*>[^<]*<\/span>$/i);
+    const size = Number(span?.[1]) || baseSize;
+    const w = textWidth(line, size);
     if (!wraps && w > inner + 4) return true;
-    count += wraps ? Math.max(1, Math.ceil(w / inner)) : 1;
+    height += (wraps ? Math.max(1, Math.ceil(w / inner)) : 1) * size * 1.2;
   }
-  return count * fontSize * 1.2 > s.box.h + 2;
+  return height > s.box.h + 2;
 }
 
 function anchor(b, ratio, toward) {

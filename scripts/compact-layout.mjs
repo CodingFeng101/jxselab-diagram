@@ -2,17 +2,20 @@
 // Tighten a draw.io diagram the way a person tidies one by hand, keeping its arrangement:
 //   1. read the draft as a rectangle of rows (siblings that overlap vertically form a row;
 //      boxes stacked inside one row cell form a column of rows; containers hold their own rows),
-//   2. give every box its shortest width, where its text fills about 90% of it,
+//   2. fit each box to its own text and padding before sharing column widths,
 //   3. the row that needs the most width sets the width of the whole diagram (or container);
 //      every other row is stretched to that width so all left and right edges line up:
-//      boxes of the same style share the extra width equally, otherwise the widest box takes it;
-//      rows with the same make-up (label | value rows in a card) share column widths,
+//      equalise similar boxes and matching columns only if they fit;
+//      spread any spare width among flexible boxes,
 //   4. heights hug the text; boxes in a row share one height,
-//   5. gaps are short (8px), except where an arrow crosses them (20px), and next to plain
+//   5. gaps are short (5px vertically, 8px horizontally), except where an arrow crosses them (20px), and next to plain
 //      caption text (5px).
 // Regular layouts drop waypoints. Overlapping layers share a vertical mapping with their waypoints.
 // Usage: node compact-layout.mjs --input in.drawio [--output out.drawio] [--keep-breaks] [--keep-icon-layout] [--keep-page-size]
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { isBackdrop, checkLayout } from './check-layout.mjs';
 
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -68,7 +71,7 @@ const byId = new Map(cells.map((c) => [c.id, c]));
 const PUNCT = /[，、；：。,;:）)]/;
 const charW = (ch) => {
   const c = ch.codePointAt(0);
-  if (c >= 0x2e80 || (c >= 0xff00 && c <= 0xffef)) return 1;        // CJK + full-width punctuation
+  if (c >= 0x2190 && c <= 0x21ff || c >= 0x2e80 || (c >= 0xff00 && c <= 0xffef)) return 1;        // CJK + full-width punctuation
   if (/[A-Z]/.test(ch)) return 0.66;
   if (/[a-z0-9]/.test(ch)) return 0.56;
   if (ch === ' ') return 0.3;
@@ -131,7 +134,8 @@ function lines(c, available) {
     const wrap = seg.trim().match(/^((?:<[^/][^>]*>)*)([^<]*)((?:<\/[^>]+>)*)$/);
     const fits = units(plain) * fs * (bold ? BOLD : 1) <= limit;
     const parts = !keepBreaks && !plainCell && wrap && !fits ? balance(plain) : [plain];
-    for (const p of parts) out.push({ u: units(p), fs, bold });
+    const flexible = !bold && !seg.includes('<') && /[一-鿿]/.test(plain);
+    for (const p of parts) out.push({ u: units(p), fs, bold, flexible });
     if (parts.length < 2) return seg;
     changed = true;
     return wrap[1] + parts.join(html ? '<br>' : '\n') + wrap[3];   // break inside the tags: line height follows their font
@@ -142,7 +146,8 @@ function lines(c, available) {
 const BOLD = 1.06;                              // bold glyphs run wider
 const textW = (c) => Math.max(0, ...lines(c).map((l) => l.u * l.fs * (l.bold ? BOLD : 1)));
 // height of the text when it may wrap inside `avail` px
-const textH = (c, avail = Infinity) => lines(c).reduce((a, l) => a + l.fs * LH * Math.max(1, Math.ceil((l.u * l.fs) / Math.max(1, avail) - 0.02)), 0);
+const rowCount = (l, width) => Math.max(1, Math.ceil(l.u * l.fs / Math.max(1, width) - (l.flexible ? 0 : 0.02)));
+const textH = (c, avail = Infinity) => lines(c).reduce((a, l) => a + l.fs * LH * rowCount(l, avail), 0);
 
 function isPlainText(c) {
   const st = styleMap(c.style);
@@ -195,6 +200,10 @@ function bands(list, lo, hi) {   // group by overlap along one axis
 function cellNode(c) {
   const ks = kids.get(c.id);
   const n = ks ? { t: 'box', cell: c, child: stack(ks) } : { t: 'leaf', cell: c };
+  // An empty horizontal band follows its siblings' width, unlike a fixed icon.
+  const parent = byId.get(c.lparent);
+  n.band = !ks && parent && !c.value.trim() && !endpoints.has(c.id) &&
+    c.w >= parent.w * 0.9 && c.w >= 4 * c.h && !/(?:shape=|image=|ellipse|locked=1)/.test(c.style);
   n.ids = new Set([c.id, ...(ks ? n.child.ids : [])]);
   n.key = c.style;
   return n;
@@ -285,9 +294,10 @@ const root = stack(rootKids);
 const edges = cells.filter((c) => c.edge && c.source && c.target);
 const linksBetween = (a, b) => edges.filter((e) => (a.ids.has(e.source) && b.ids.has(e.target)) || (a.ids.has(e.target) && b.ids.has(e.source)));
 const plainLeaf = (n) => n.t === 'leaf' && isPlainText(n.cell);
-function gapBetween(a, b) {
+function gapBetween(a, b, vertical = false) {
+  if (vertical && a.cell && repair?.expand.has(a.cell.id)) return Math.max(24, TGAP);
   const links = linksBetween(a, b);
-  if (!links.length) return plainLeaf(a) || plainLeaf(b) ? TGAP : GAP;
+  if (!links.length) return plainLeaf(a) || plainLeaf(b) ? TGAP : vertical ? Math.min(GAP, TGAP) : GAP;
   const needsRoom = links.some(e => {
     if (e.value.trim() || e.raw.includes('as="points"')) return true;
     const s = abs.get(e.source), t = abs.get(e.target), st = styleMap(e.style);
@@ -302,12 +312,32 @@ const sig = (n) => (n.t === 'row' ? n.items.map((i) => i.key).join('|') : null);
 // ---------- widths ----------
 function title(c) {
   if (!lines(c).length) return { w: 0, h: 0 };
-  return { w: textW(c) + 2 * PAD, h: Math.ceil(textH(c) + 8) };
+  // The child already has top padding. Only reserve the title and its top inset here.
+  const measured = measurements?.heights[c.id];
+  const h = measured ? measured + Math.round(PAD / 2) : Math.ceil(textH(c) + 8);
+  return { w: (measurements?.widths[c.id] ?? textW(c)) + 2 * PAD, h: h + (repair?.expand.has(c.id) ? 20 : 0) };
 }
+let lineLimit = Infinity;
 function leafW(c) {
   if (isFixed(c)) return c.w;
-  if (isPlainText(c)) return units(c.value.replace(/<[^>]+>/g, '')) <= 8 ? Math.ceil(textW(c) + 4) : Math.min(Math.ceil(textW(c) + 4), 240);
-  const tw = textW(c) * shapeFactor(c)[0];
+  if (isPlainText(c) && measurements?.widths[c.id]) return measurements.widths[c.id] + Math.max(4, c.w - availableWidth(c, c.w) + 4);
+  if (isPlainText(c)) {
+    const width = Math.ceil(textW(c) + Math.max(4, c.w - availableWidth(c, c.w)));
+    return units(c.value.replace(/<[^>]+>/g, '')) <= MAXCJK ? width : Math.min(width, 240);
+  }
+  const ink = measurements?.widths[c.id];
+  if (ink && shapeFactor(c)[0] === 1) {
+    const inset = c.w - availableWidth(c, c.w);
+    return Math.ceil(ink + Math.max(inset, 2 * MINPADX));
+  }
+  let tw = textW(c) * shapeFactor(c)[0];
+  // Only ordinary Chinese prose can soft-wrap. Keep headings and styled runs intact.
+  if (Number.isFinite(lineLimit) && styleMap(c.style).whiteSpace === 'wrap' && shapeFactor(c)[0] === 1) {
+    const tokens = c.originalValue.replace(/<[^>]*>/g, ' ').match(/[a-z0-9_.@-]+/gi) || [];
+    const limit = Math.max(lineLimit, ...tokens.map(units));
+    tw = Math.max(0, ...lines(c).map(l =>
+      l.fs * (l.flexible ? Math.min(l.u, limit) : l.u * (l.bold ? BOLD : 1))));
+  }
   return Math.ceil(Math.max(tw / FILL, tw + 2 * MINPADX));
 }
 // shortest width of a node. Plain caption text is flexible: it wraps, so it never sets the width.
@@ -315,33 +345,70 @@ function minW(n) {
   if (n.minW !== undefined) return n.minW;
   let w;
   if (n.t === 'note') w = 0;
-  else if (n.t === 'leaf') w = leafW(n.cell);
+  else if (n.t === 'leaf') w = n.band ? 4 * n.cell.h : leafW(n.cell);
   else if (n.t === 'box') w = Math.max(minW(n.child) + 2 * PAD, title(n.cell).w);
-  else if (n.t === 'row') w = colMins(n).reduce((a, b) => a + b, 0) + gaps(n).reduce((a, b) => a + b, 0);
+  else if (n.grid) w = gridWidths(n.grid).reduce((a, b) => a + b, 0) + (n.grid.cols - 1) * GAP;
+  else if (n.t === 'row') w = n.items.map(minW).reduce((a, b) => a + b, 0) + gaps(n).reduce((a, b) => a + b, 0);
   else w = Math.max(...n.items.map(minW));
   return (n.minW = w);
 }
 const gaps = (row) => row.items.slice(1).map((it, i) => gapBetween(row.items[i], it));
-// rows of the same make-up inside one stack share column widths
-// and boxes of the style most columns share get one width (the widest of them needs)
+// Prefer the most common style when allocating leftover width.
 function topKey(row) {
   const count = new Map(); row.items.forEach((it) => count.set(it.key, (count.get(it.key) || 0) + 1));
   const [k, n] = [...count].sort((a, b) => b[1] - a[1])[0];
   return n > 1 ? k : null;
 }
-function colMins(row) {
+// Alignment may spend spare width, never increase the width of the widest row.
+function alignedWidths(row, budget) {
   let ws = row.items.map(minW);
-  if (row.peers) ws = ws.map((_, i) => Math.max(...row.peers.map((p) => minW(p.items[i]))));
-  // Keep the shared minimum for each column when equalisation would leave
-  // a short label with less than two thirds of the longest label's width.
-  if (row.items.every(it => it.t === 'leaf' && !isFixed(it.cell)) &&
-      Math.min(...ws) * 1.5 < Math.max(...ws)) return ws;
-  const k = topKey(row);
-  if (k) { const m = Math.max(...row.items.map((it, i) => (it.key === k ? ws[i] : 0))); ws = ws.map((w, i) => (row.items[i].key === k ? m : w)); }
-  return ws;
+  const fits = widths => widths.reduce((a, b) => a + b, 0) <= budget;
+  if (row.peers) {
+    const shared = ws.map((_, i) => Math.max(...row.peers.map(p => minW(p.items[i]))));
+    if (fits(shared)) ws = shared;
+    else if (row.items.every(it => it.t === 'box')) splitGrid = true;
+  }
+  const key = topKey(row);
+  if (!key) return ws;
+  const widest = Math.max(...ws.map((w, i) => row.items[i].key === key ? w : 0));
+  const equal = ws.map((w, i) => row.items[i].key === key ? widest : w);
+  return fits(equal) ? equal : ws;
+}
+// A table reserves a common width per column, including the empty corner above row labels.
+function gridWidths(grid) {
+  return Array.from({length: grid.cols}, (_, i) => Math.max(...grid.rows.map(r => {
+    const item = r.items[i - r.skip];
+    return item ? minW(item) : 0;
+  })));
+}
+function markGrids(stack) {
+  const rows = stack.items;
+  const matches = (a, b, offset = 0) => b?.t === 'row' && a.items.length === b.items.length + offset &&
+    b.items.every((it, i) => it.cell && Math.abs(abs.get(it.cell.id).x - abs.get(a.items[i + offset].cell.id).x) <= 2);
+  for (let i = 0; i < rows.length; i++) {
+    const first = rows[i];
+    if (first.t !== 'row' || first.grid || !first.items.every(it => it.cell)) continue;
+    const body = [];
+    for (let j = i; matches(first, rows[j]); j++) {
+      const row = rows[j];
+      if (row.items.some(it => endpoints.has(it.cell.id) || isFixed(it.cell) && it.t === 'leaf')) break;
+      body.push(row);
+    }
+    if (body.length < 2) continue;
+    const header = rows[i-1];
+    const hasHeader = !header?.grid && matches(first, header, 1);
+    if (!hasHeader && !first.items.some(it => it.t === 'box') && body.length < 3) continue;
+    const grid = { cols: first.items.length, rows: hasHeader ? [header, ...body] : body };
+    for (const row of grid.rows) {
+      row.grid = grid;
+      row.skip = first.items.length - row.items.length;
+    }
+    i += body.length - 1;
+  }
 }
 (function markPeers(n) {
   if (n.t === 'stack') {
+    markGrids(n);
     const groups = new Map();
     for (const r of n.items) if (r.t === 'row') (groups.get(sig(r)) || groups.set(sig(r), []).get(sig(r))).push(r);
     for (const g of groups.values()) if (g.length > 1) for (const r of g) r.peers = g;
@@ -362,16 +429,25 @@ function setW(n, W) {
   if (n.t === 'note') { n.w = Math.max(n.anchor.w, leafW(n.cell)); return; }
   if (n.t === 'box') setW(n.child, W - 2 * PAD);
   else if (n.t === 'stack') for (const r of n.items) setW(r, W);
-  else if (n.t === 'row') {
-    const mins = colMins(n); const gs = gaps(n);
-    const ws = [...mins];
-    let extra = W - mins.reduce((a, b) => a + b, 0) - gs.reduce((a, b) => a + b, 0);
+  else if (n.grid) {
+    const ws = gridWidths(n.grid);
+    const extra = W - (ws.length - 1) * GAP - ws.reduce((a, b) => a + b, 0);
+    const start = n.grid.rows[0].skip;
+    for (let i = start; i < ws.length; i++) ws[i] += extra / (ws.length - start);
+    n.indent = n.skip ? ws[0] + GAP : 0;
+    n.items.forEach((it, i) => setW(it, ws[i + n.skip]));
+    n.gaps = Array(n.items.length - 1).fill(GAP);
+  } else if (n.t === 'row') {
+    const gs = gaps(n);
+    const budget = W - gs.reduce((a, b) => a + b, 0);
+    const ws = alignedWidths(n, budget);
+    const extra = budget - ws.reduce((a, b) => a + b, 0);
     if (extra > 0) {
       // the style most columns share takes the extra equally; otherwise the widest column
       const k = topKey(n);
-      let idx = k ? n.items.map((it, i) => (it.key === k ? i : -1)).filter((i) => i >= 0) : [mins.indexOf(Math.max(...mins))];
+      let idx = k ? n.items.map((it, i) => (it.key === k ? i : -1)).filter((i) => i >= 0) : [ws.indexOf(Math.max(...ws))];
       idx = idx.filter((i) => !(n.items[i].t === 'leaf' && isFixed(n.items[i].cell)));
-      if (!idx.length) idx = [mins.indexOf(Math.max(...mins))];
+      if (!idx.length) idx = [ws.indexOf(Math.max(...ws))];
       const pool = idx.reduce((a, i) => a + ws[i], 0);
       idx.forEach(i => { ws[i] += pool ? extra * ws[i] / pool : extra / idx.length; });
     }
@@ -382,14 +458,14 @@ function setW(n, W) {
 
 // ---------- heights ----------
 function needH(n) {
-  if (n.twins) return Math.max(...n.twins.map(ownH));
-  return ownH(n);
-}
-function ownH(n) {
   if (n.t === 'leaf' || n.t === 'note') {
     const c = n.cell;
     if (isFixed(c)) return c.h;
-    if (isPlainText(c)) return Math.ceil(textH(c, n.w - 4) + 4);
+    if (isPlainText(c)) return Math.ceil((measurements?.heights[c.id] ?? textH(c, n.w - 4)) + 4);
+    const measured = measurements?.heights[c.id];
+    if (measured && shapeFactor(c)[1] === 1) {
+      return measured + 2 * PADY;
+    }
     const padding = lines(c).length > 1 ? Math.max(6, PADY) : PADY;
     return Math.ceil(textH(c, n.available) * shapeFactor(c)[1] + 2 * padding);
   }
@@ -397,21 +473,24 @@ function ownH(n) {
   if (n.t === 'row') return Math.max(...n.items.map(needH));
   return n.items.reduce((a, r) => a + needH(r), 0) + vgaps(n).reduce((a, b) => a + b, 0);
 }
-const vgaps = (st) => st.items.slice(1).map((it, i) => gapBetween(st.items[i], it));
+const vgaps = (st) => st.items.slice(1).map((it, i) => gapBetween(st.items[i], it, true));
 // place a node at (x, y) with height H (rows stretch their boxes to the row height)
 function place(n, x, y, H) {
   n.x = x; n.y = y; n.h = H;
   if (n.t === 'note') { n.cell.out = { x: n.anchor.x + (n.anchor.w - n.w) / 2, y, w: n.w, h: H }; return; }
   if (n.t === 'leaf') {
     const c = n.cell;
-    if (isFixed(c)) c.out = { x: x + (n.w - c.w) / 2, y: y + (H - c.h) / 2, w: c.w, h: c.h };
+    if (isFixed(c) && !n.band) c.out = { x: x + (n.w - c.w) / 2, y: y + (H - c.h) / 2, w: c.w, h: c.h };
     else c.out = { x, y, w: n.w, h: H };
+    if (repair?.labels.has(c.id) && !endpoints.has(c.id) && isPlainText(c) && styleMap(c.style).align === 'left') {
+      c.out.w = Math.min(c.out.w, leafW(c));
+    }
   } else if (n.t === 'box') {
     n.cell.out = { x, y, w: n.w, h: H };
     n.cell.title = title(n.cell).h;
     place(n.child, x + PAD, y + PAD + n.cell.title, needH(n.child));
   } else if (n.t === 'row') {
-    let cx = x;
+    let cx = x + (n.indent || 0);
     n.items.forEach((it, i) => {
       if (i) cx += n.gaps[i - 1];
       const h = it.t === 'stack' ? needH(it) : H;
@@ -423,25 +502,6 @@ function place(n, x, y, H) {
     n.items.forEach((r, i) => { if (i) cy += gs[i - 1]; const h = needH(r); place(r, x, cy, h); cy += h; });
   }
 }
-
-// boxes of one style side by side whose insides have the same rows: their rows line up
-(function markTwins(n) {
-  if (n.t === 'row') {
-    const boxes = n.items.filter((it) => it.t === 'box' && it.child.t === 'stack');
-    const byKey = new Map(); for (const b of boxes) (byKey.get(b.key) || byKey.set(b.key, []).get(b.key)).push(b);
-    for (const g of byKey.values()) {
-      if (g.length < 2) continue;
-      const len = g[0].child.items.length;
-      if (!g.every((b) => b.child.items.length === len)) continue;
-      for (let i = 0; i < len; i++) {
-        const rows = g.map((b) => b.child.items[i]);
-        if (rows.every((r) => (sig(r) || r.key) === (sig(rows[0]) || rows[0].key))) for (const r of rows) r.twins = rows;
-      }
-    }
-  }
-  for (const k of n.items || []) markTwins(k);
-  if (n.child) markTwins(n.child);
-})(root);
 
 const origin = verts.length ? { x: Math.min(...verts.map(c => abs.get(c.id).x)), y: Math.min(...verts.map(c => abs.get(c.id).y)) } : { x: 0, y: 0 };
 const draftW = Math.max(origin.x, ...verts.map(c => abs.get(c.id).x + abs.get(c.id).w)) - origin.x;
@@ -514,75 +574,267 @@ function compactLayers() {
 }
 const mapY = layered && compactLayers();
 const extent = (axis, size) => Math.max(...verts.map(c => c.out[axis] + c.out[size])) - origin[axis];
-const W = layered ? extent('x', 'w') : minW(root);
-if (!layered) setW(root, W);
-const H = layered ? extent('y', 'h') : needH(root);
-if (!layered) place(root, origin.x, origin.y, H);
+// Rebalance only a run that actually left one or two characters on a separate line.
+const words = new Intl.Segmenter('zh', { granularity: 'word' });
+function rebalance(run) {
+  const mid = units(run) / 2;
+  const cuts = [...words.segment(run)].filter(w => w.index && w.isWordLike);
+  const distance = w => Math.abs(units(run.slice(0, w.index)) - mid);
+  const cut = cuts.sort((a, b) => distance(a) - distance(b))[0]?.index;
+  return cut ? run.slice(0, cut) + '<br>' + run.slice(cut) : run;
+}
 
-// ---------- write back ----------
-const fmt = (n) => String(Math.round(n));
-let out = src;
-const edits = [];
-for (const c of cells) {
-  let text = c.raw;
-  if (c.vertex && c.out) {
-    const r = c.out;
-    const p = byId.get(c.parent);
-    const po = p && p.vertex && p.out ? p.out : { x: 0, y: 0 };
-    text = text.replace(/<mxGeometry\b[^>]*?(\/?)>/, (g) => {
-      let s = g;
-      for (const [k, v] of [['x', r.x - po.x], ['y', r.y - po.y], ['width', r.w], ['height', r.h]]) {
-        s = new RegExp(`\\s${k}="`).test(s) ? s.replace(new RegExp(`\\s${k}="[^"]*"`), ` ${k}="${fmt(v)}"`) : s.replace(/<mxGeometry\b/, `<mxGeometry ${k}="${fmt(v)}"`);
-      }
-      return s;
-    });
-    if (!layered && kids.get(c.id) && /(^|;)rounded=1/.test(c.style) && !/absoluteArcSize=1/.test(c.style)) {  // big boxes: fixed 16px corners
-      c.style = `${c.style.replace(/(^|;)arcSize=[^;]*/g, '$1').replace(/;?$/, ';')}absoluteArcSize=1;arcSize=16;`.replace(/;;+/g, ';');
-      text = setAttr(text, 'style', c.style);
-    }
-    if (kids.get(c.id) && c.title) {  // container label sits in its title band
-      let st = c.style.replace(/(^|;)verticalAlign=[^;]*/g, '$1').replace(/(^|;)spacingTop=[^;]*/g, '$1');
-      st = `${st.replace(/;?$/, ';')}verticalAlign=top;spacingTop=${Math.round(PAD / 2)};`.replace(/;;+/g, ';');
-      text = setAttr(text, 'style', st);
-    }
-    if (c.value !== decode(attr(text.match(/^<mxCell\b[^>]*?\/?>/)[0], 'value') || '')) {
-      text = setAttr(text, 'value', encode(c.value));
-    }
+// Retry downward connectors using the rendered label bounds in diagram coordinates.
+function routeAroundLabel(edge, text, hit) {
+  const s = byId.get(edge.source)?.out, t = byId.get(edge.target)?.out;
+  const obstacle = byId.get(hit)?.out, b = repair.bounds[hit];
+  const st = styleMap(edge.style);
+  if (!s || !t || !obstacle || !b || st.exitY !== '1' || st.entryY !== '0' || s.y + s.h >= t.y) return text;
+  const tx = t.x + t.w * Number(st.entryX ?? 0.5);
+  const left = obstacle.x + b.left - 12, right = obstacle.x + b.right + 12;
+  const x = [left, right].filter(v => v >= s.x + PAD && v <= s.x + s.w - PAD)
+    .sort((a, b) => Math.abs(a-tx) - Math.abs(b-tx))[0];
+  if (x === undefined) return text;
+  const straight = x >= t.x + PAD && x <= t.x + t.w - PAD;
+  if (!straight && repair.step === 1) return text;
+  let style = edge.style.replace(/(^|;)(exitX|entryX|edgeStyle|noEdgeStyle)=[^;]*/g, '$1');
+  style += ';exitX=' + ((x-s.x)/s.w).toFixed(6) + ';entryX=' + ((straight ? x-t.x : tx-t.x)/t.w).toFixed(6) + ';noEdgeStyle=1;';
+  if (!straight) {
+    const bottom = obstacle.y + b.bottom;
+    if (t.y - bottom < 18) return text;
+    const parent = byId.get(edge.parent)?.out;
+    const y = Math.round((bottom + t.y)/2 - (parent?.y || 0));
+    const points = [x, tx].map(v => '<mxPoint x="' + Math.round(v - (parent?.x || 0)) + '" y="' + y + '"/>').join('');
+    text = text.replace(/<mxGeometry\b([^>]*?)\s*\/>/, '<mxGeometry$1></mxGeometry>')
+      .replace('</mxGeometry>', '<Array as="points">' + points + '</Array></mxGeometry>');
   }
-  // Snap near-vertical fan-out and fan-in ports after the columns have been rounded.
-  if (c.edge && !layered && c.source && c.target) {
-    const s = byId.get(c.source)?.out, t = byId.get(c.target)?.out, st = styleMap(c.style);
-    if (s && t && st.exitY === '1' && st.entryY === '0' && !Number(st.exitDx) && !Number(st.entryDx)) {
-      const from = Math.round(s.x) + Math.round(s.w) * Number(st.exitX);
-      const to = Math.round(t.x) + Math.round(t.w) * Number(st.entryX);
-      if (Math.abs(from - to) <= 8 && from !== to) {
-        const exit = Number(st.entryX) === 0.5;
-        const box = exit ? s : t;
-        const x = ((exit ? to : from) - Math.round(box.x)) / Math.round(box.w);
-        if (x > 0 && x < 1 && (exit || Number(st.exitX) === 0.5)) {
-          const key = exit ? 'exitX' : 'entryX';
-          text = setAttr(text, 'style', c.style.replace(new RegExp(key + '=[^;]*'), key + '=' + x.toFixed(6)));
+  return setAttr(text, 'style', style);
+}
+
+function serialize(W, H) {
+  // ---------- write back ----------
+  const fmt = (n) => String(Math.round(n));
+  let out = src;
+  const edits = [];
+  for (const c of cells) {
+    let text = c.raw;
+    if (c.vertex && c.out) {
+      const r = c.out;
+      const p = byId.get(c.parent);
+      const po = p && p.vertex && p.out ? p.out : { x: 0, y: 0 };
+      text = text.replace(/<mxGeometry\b[^>]*?(\/?)>/, (g) => {
+        let s = g;
+        for (const [k, v] of [['x', r.x - po.x], ['y', r.y - po.y], ['width', r.w], ['height', r.h]]) {
+          s = new RegExp(`\\s${k}="`).test(s) ? s.replace(new RegExp(`\\s${k}="[^"]*"`), ` ${k}="${fmt(v)}"`) : s.replace(/<mxGeometry\b/, `<mxGeometry ${k}="${fmt(v)}"`);
+        }
+        return s;
+      });
+      let style = c.style;
+      // A soft-wrapped line should not touch a card edge or the arrow beside it.
+      if (!layered && !kids.has(c.id) && !isPlainText(c) && c.lines?.some(l => l.flexible) &&
+          /whiteSpace=wrap/.test(style) && !/(^|;)spacing(Left|Right)?=/.test(style)) {
+        style = style.replace(/;?$/, ';spacingLeft=5;spacingRight=5;');
+        text = setAttr(text, 'style', style);
+      }
+      if (!layered && kids.get(c.id) && /(^|;)rounded=1/.test(c.style) && !/absoluteArcSize=1/.test(c.style)) {  // big boxes: fixed 16px corners
+        style = `${c.style.replace(/(^|;)arcSize=[^;]*/g, '$1').replace(/;?$/, ';')}absoluteArcSize=1;arcSize=16;`.replace(/;;+/g, ';');
+        text = setAttr(text, 'style', style);
+      }
+      if (kids.get(c.id) && c.title) {  // container label sits in its title band
+        let st = style.replace(/(^|;)verticalAlign=[^;]*/g, '$1').replace(/(^|;)spacingTop=[^;]*/g, '$1');
+        // draw.io adds the cell's general spacing to spacingTop.
+        const inset = Math.round(PAD / 2);
+        const top = measurements?.heights[c.id] ? Math.max(0, inset - Number(styleMap(style).spacing ?? 2)) : inset;
+        st = `${st.replace(/;?$/, ';')}verticalAlign=top;spacingTop=${top};`.replace(/;;+/g, ';');
+        text = setAttr(text, 'style', st);
+      }
+      if (!layered && !keepBreaks && measurements && /html=1/.test(c.style)) {
+        for (const [id, run] of measurements.orphans) {
+          if (id === c.id) c.value = c.value.split(/(<br\s*\/?>)/i).map(s => s === run ? rebalance(s) : s).join('');
+        }
+      }
+      if (c.value !== decode(attr(text.match(/^<mxCell\b[^>]*?\/?>/)[0], 'value') || '')) {
+        text = setAttr(text, 'value', encode(c.value));
+      }
+    }
+    // Snap near-vertical fan-out and fan-in ports after the columns have been rounded.
+    if (c.edge && !layered && c.source && c.target) {
+      const s = byId.get(c.source)?.out, t = byId.get(c.target)?.out, st = styleMap(c.style);
+      if (s && t && st.exitY === '1' && st.entryY === '0' && !Number(st.exitDx) && !Number(st.entryDx)) {
+        const from = Math.round(s.x) + Math.round(s.w) * Number(st.exitX);
+        const to = Math.round(t.x) + Math.round(t.w) * Number(st.entryX);
+        // An incoming edge to a nested column must clear the parent's left-hand title.
+        const parent = byId.get(byId.get(c.target).lparent);
+        const header = parent?.out;
+        const clear = header && header.x + textW(parent) + 2 * PAD;
+        if (parent?.title && styleMap(parent.style).align === 'left' &&
+            s.y + s.h <= header.y && to < clear && clear < Math.min(t.x + t.w, s.x + s.w) - PAD) {
+          const style = c.style.replace(/exitX=[^;]*/, 'exitX=' + ((clear - s.x) / s.w).toFixed(6))
+            .replace(/entryX=[^;]*/, 'entryX=' + ((clear - t.x) / t.w).toFixed(6));
+          text = setAttr(text, 'style', style);
+        } else if (repair?.sources.has(c.source) && s.w > t.w && to > s.x && to < s.x + s.w) {
+          // Separate adjacent branches when the bypass runs close to the next port.
+          let x = to;
+          for (const [id, label] of repair.hits) {
+            if (byId.get(id).source !== c.source) continue;
+            const clearX = byId.get(label).out.x + repair.bounds[label].right + 32;
+            if (x < clearX && clearX < Math.min(t.x + t.w, s.x + s.w) - PAD) x = clearX;
+          }
+          const style = c.style.replace(/exitX=[^;]*/, 'exitX=' + ((x-s.x)/s.w).toFixed(6))
+            .replace(/entryX=[^;]*/, 'entryX=' + ((x-t.x)/t.w).toFixed(6));
+          text = setAttr(text, 'style', style);
+        } else if (repair?.groups.has(byId.get(c.source).lparent) && t.w > s.w && from > t.x && from < t.x + t.w) {
+          text = setAttr(text, 'style', c.style.replace(/entryX=[^;]*/, 'entryX=' + ((from-t.x)/t.w).toFixed(6)));
+        } else if (Math.abs(from - to) <= 8 && from !== to) {
+          const exit = Number(st.entryX) === 0.5;
+          const box = exit ? s : t;
+          const x = ((exit ? to : from) - Math.round(box.x)) / Math.round(box.w);
+          if (x > 0 && x < 1 && (exit || Number(st.exitX) === 0.5)) {
+            const key = exit ? 'exitX' : 'entryX';
+            text = setAttr(text, 'style', c.style.replace(new RegExp(key + '=[^;]*'), key + '=' + x.toFixed(6)));
+          }
         }
       }
     }
+    if (c.edge && layered) {
+      const base = abs.get(c.parent)?.y ?? 0;
+      text = text.replace(/<mxPoint\b[^>]*>/g, point => attr(point, 'as') === 'offset' ? point :
+        point.replace(/\by="([^"]+)"/, (_, y) => 'y="' + (mapY(base + Number(y)) - mapY(base)) + '"'));
+    } else if (c.edge) text = text.replace(/<Array as="points">[\s\S]*?<\/Array>/, '').replace(/<mxPoint[^>]*as="(?:sourcePoint|targetPoint)"[^>]*\/>/g, '');
+    const hit = repair?.hits.get(c.id);
+    if (hit) text = routeAroundLabel(c, text, hit);
+    if (text !== c.raw) edits.push([c.index, c.raw.length, text]);
   }
-  if (c.edge && layered) {
-    const base = abs.get(c.parent)?.y ?? 0;
-    text = text.replace(/<mxPoint\b[^>]*>/g, point => attr(point, 'as') === 'offset' ? point :
-      point.replace(/\by="([^"]+)"/, (_, y) => 'y="' + (mapY(base + Number(y)) - mapY(base)) + '"'));
-  } else if (c.edge) text = text.replace(/<Array as="points">[\s\S]*?<\/Array>/, '').replace(/<mxPoint[^>]*as="(?:sourcePoint|targetPoint)"[^>]*\/>/g, '');
-  if (text !== c.raw) edits.push([c.index, c.raw.length, text]);
+  for (const [i, len, t] of edits.sort((a, b) => b[0] - a[0])) out = out.slice(0, i) + t + out.slice(i + len);
+  if (!process.argv.includes('--keep-page-size')) {
+    out = out.replace(/pageWidth=(["'])[^"']*\1/, `pageWidth="${fmt(origin.x + W + (origin.x ? 10 : 0))}"`).replace(/pageHeight=(["'])[^"']*\1/, `pageHeight="${fmt(origin.y + H + (origin.y ? 10 : 0))}"`);
+  }
+  return out;
 }
-for (const [i, len, t] of edits.sort((a, b) => b[0] - a[0])) out = out.slice(0, i) + t + out.slice(i + len);
-if (!process.argv.includes('--keep-page-size')) {
-  out = out.replace(/pageWidth=(["'])[^"']*\1/, `pageWidth="${fmt(origin.x + W + (origin.x ? 10 : 0))}"`).replace(/pageHeight=(["'])[^"']*\1/, `pageHeight="${fmt(origin.y + H + (origin.y ? 10 : 0))}"`);
+
+function resetWidths(n) {
+  n.minW = undefined;
+  if (n.cell) {
+    n.cell.lines = undefined;
+    n.cell.value = n.cell.originalValue ?? n.cell.value;
+  }
+  if (n.child) resetWidths(n.child);
+  for (const item of n.items || []) resetWidths(item);
 }
+
+let measurements, splitGrid, repair;
+function layout(limit, maxWidth = Infinity, rendered, retry) {
+  repair = retry;
+  splitGrid = false;
+  measurements = rendered;
+  lineLimit = limit;
+  if (!layered) resetWidths(root);
+  const W = layered ? extent('x', 'w') : minW(root);
+  if (W >= maxWidth) return null;
+  if (!layered) setW(root, W);
+  const H = layered ? extent('y', 'h') : needH(root);
+  if (!layered) place(root, origin.x, origin.y, H);
+
+  const out = serialize(W, H);
+  const report = checkLayout(out);
+  const after = verts.reduce((a, c) => a + (c.out ? c.out.w * c.out.h : c.w * c.h), 0);
+  let rows = 0;
+  for (const c of verts) {
+    if (!c.out || kids.has(c.id) || !c.lines) continue;
+    const width = Math.max(1, availableWidth(c, c.out.w));
+    for (const l of c.lines) rows += rowCount(l, width);
+  }
+  return { W, H, out, report, after, rows, limit, splitGrid };
+}
+
+// Use one local browser for all trials and check again after fitting the measured heights.
+async function renderTrials(trials, viewer) {
+  const script = fileURLToPath(new URL('./measure-layout.py', import.meta.url));
+  const proc = spawn('python', ['-X', 'utf8', script, viewer], { windowsHide: true });
+  proc.on('error', e => console.error(e.message));
+  proc.stdin.on('error', e => console.error(e.message));
+  proc.stderr.pipe(process.stderr);
+  const replies = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  async function measure(batch) {
+    proc.stdin.write(JSON.stringify(batch.map(t => t.out)) + '\n');
+    const reply = await replies.next();
+    if (reply.done) throw new Error('Browser did not return measurements');
+    return JSON.parse(reply.value);
+  }
+  try {
+    const metrics = await measure(trials);
+    const fitted = trials.map((t, i) => layout(t.limit, Infinity, metrics[i]));
+    const checked = await measure(fitted);
+    // Keep each retry isolated from other widths. Grow only the affected title band.
+    if (!layered) for (let i = 0; i < fitted.length; i++) {
+      const {crossings, bounds} = checked[i];
+      if (!crossings.length) continue;
+      const hits = new Map(crossings);
+      const labels = new Set(hits.values());
+      const sources = new Set(), groups = new Set();
+      for (const id of hits.keys()) {
+        const edge = byId.get(id);
+        sources.add(edge.source);
+        const group = byId.get(edge.target)?.lparent;
+        if (group) groups.add(group);
+      }
+      for (let step = 1; step <= 3; step++) {
+        const expand = step === 3 ? labels : new Set();
+        const next = layout(trials[i].limit, Infinity, metrics[i], {hits, labels, sources, groups, bounds, step, expand});
+        const [visual] = await measure([next]);
+        if (!visual.crossings.length && !visual.clipped.length && !next.report.errors) {
+          fitted[i] = next;
+          checked[i] = visual;
+          break;
+        }
+      }
+    }
+    return fitted.map((t, i) => ({ ...t, visual: checked[i], rows: checked[i].rows || t.rows }));
+  } finally {
+    proc.stdin.end();
+  }
+}
+
+const initial = layout(Infinity);
+let trials = [initial];
+if (!layered && !keepBreaks) {
+  for (const limit of [25, 24, 20, 18, 16, 14, 13, 12, 11.5, 11, 10]) {
+    const trial = layout(limit, initial.W);
+    if (trial && !trials.some(t => t.out === trial.out)) trials.push(trial);
+  }
+}
+const viewer = process.env.LOCALAPPDATA + '/Programs/CanvasAnvil/resources/app/dist/drawio/js/viewer-static.min.js';
+if (fs.existsSync(viewer) && (src.includes('whiteSpace=wrap') || edges.length)) {
+  try {
+    trials = await renderTrials(trials, viewer);
+  } catch (err) {
+    console.error('Render check unavailable, using estimated sizes.', err.message);
+  }
+}
+const base = trials[0];
+const unsafe = t => t.report.errors || t.report.issues.some(i => i.rule === 'text-overflow') ||
+  t.visual?.clipped.length || t.visual?.crossings.length;
+// Aligned rows may have spare space. Score the whole rectangle and actual line count.
+const cost = r => r.W * r.H / (base.W * base.H) +
+  0.25 * (r.rows - base.rows) / Math.max(1, base.rows) + (r.visual?.orphans.length || 0);
+const safe = trials.filter(t => !unsafe(t) && (unsafe(base) || t === base || (t.W <= base.W && t.W * t.H < base.W * base.H)));
+const aligned = safe.filter(t => !t.splitGrid && !t.visual?.orphans.length);
+const candidates = aligned.length ? aligned : safe;
+const lowest = Math.min(...candidates.map(cost));
+// A small saving is not worth making a whole row of neighbouring cards taller.
+const best = candidates.filter(t => cost(t) <= lowest + 0.04)
+  .sort((a, b) => a.H - b.H || cost(a) - cost(b))[0] ?? base;
+if (best.visual) {
+  const { orphans, clipped, crossings } = best.visual;
+  console.error(JSON.stringify({ orphans: orphans.map(([id]) => id), clipped, crossings }));
+  if (clipped.length || crossings.length) process.exit(1);
+}
+const { W, H, out, after, report } = best;
 fs.writeFileSync(output, out);
 
 const before = verts.reduce((a, c) => a + c.w * c.h, 0);
-const after = verts.reduce((a, c) => a + (c.out ? c.out.w * c.out.h : c.w * c.h), 0);
 if (Math.round(H) >= Math.round(draftH) && Math.round(W) >= Math.round(draftW)) {
-  const remaining = checkLayout(out).issues.filter(i => ['large-gap', 'excess-padding', 'low-text-fill', 'long-arrow'].includes(i.rule));
+  const remaining = report.issues.filter(i => ['large-gap', 'excess-padding', 'low-text-fill', 'long-arrow'].includes(i.rule));
   if (remaining.length) console.error(JSON.stringify({ warning: 'No size reduction; review remaining whitespace', remaining }));
 }
-console.log(JSON.stringify({ output, shapes: verts.length, draft: { w: Math.round(draftW), h: Math.round(draftH) }, size: { w: Math.round(W), h: Math.round(H) }, boxAreaChange: `${Math.round((after / before - 1) * 100)}%` }));
+console.log(JSON.stringify({ output, rendered: Boolean(best.visual), shapes: verts.length, draft: { w: Math.round(draftW), h: Math.round(draftH) }, size: { w: Math.round(W), h: Math.round(H) }, boxAreaChange: `${Math.round((after / before - 1) * 100)}%` }));
