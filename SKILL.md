@@ -1,6 +1,6 @@
 ---
 name: jxselab-diagram
-description: Create and edit draw.io diagrams in the JXSE Lab (江西智能软件工程团队) colour and type style, in a live draw.io editor the user can also edit by hand; every model change starts from the user's latest saved version. Shown in the conversation where the host renders MCP App widgets, otherwise opened by the agent in the built-in browser or the user's default browser. Use for new diagrams, local XML edits, shape-library diagrams, and truncated XML continuation.
+description: Create and edit draw.io diagrams in the JXSE Lab (江西智能软件工程团队) colour and type style, in a live draw.io editor the user can also edit by hand; every model change starts from the user's latest saved version. Show the editor only inside Codex. Use for new diagrams, local XML edits, shape-library diagrams, and truncated XML continuation.
 ---
 
 # JXSE Lab Diagram
@@ -19,28 +19,28 @@ Use when the user asks for a diagram, flowchart, architecture diagram, network d
 5. Write the XML to a `.drawio` file (a scratch file if file writes are limited).
 6. Validate the structure with `scripts/validate-drawio-xml.mjs`.
 7. Check the layout with `scripts/check-layout.mjs`. Fix every error it reports and run it again, keeping the arrangement while fixing.
-8. Open the editor (see "Reaching the editor") with the absolute active workspace as `projectDir`, or reuse the one already open. Read `get_diagram_state` before editing.
+8. Use the absolute active workspace as `projectDir`. Read `get_diagram_state` before editing. For a new diagram, save it in step 9 before opening the preview. Reuse an existing editor.
 9. For a new diagram or a full relayout, compact, validate and load in one command:
    `node <skill-dir>/scripts/load-as-saved.mjs --project <projectDir> --input draft.drawio --output compact.drawio`
    Use a fresh output path. This runs `compact-layout.mjs`, validates the result and checks the layout before updating the editor. Use `--keep-breaks` only when the user requires exact line breaks. It disables width trials. When tightening an existing layout, preserve rows, columns, groups, order and connections. Use `--keep-icon-layout` for these requests and whenever the user specifies the icon position. For a required page ratio or exact page size, set the page dimensions in the draft and add `--keep-page-size`. Check the page and content bounds separately. A fixed page can have unused outer space. Never add invisible shapes to force a ratio.
    Inspect the render report. When `rendered` is false, verify the preview manually for short last lines, excessive vertical padding, clipping and edges crossing text. For `orphans`, check the reported cell IDs for isolated one- or two-character endings. Keep titles and subtitles separate. Downward connectors in regular rows can retry with shifted ports, bends and local clearance. Fix remaining `clipped` or `crossings` findings in the draft before loading.
    Compare the reported draft and content sizes. If there is no reduction and whitespace warnings remain, inspect the flagged cells, group related content and retry from the draft. Keep intentional clearance for routing and user-specified spacing. Check the rendered text, aligned columns and arrow lengths even when there are no errors.
-   If the command fails, fix the cause and rerun. Never substitute the draft or a stale export. If unresolved, report the failure. Review warnings for low text fill, unnecessary wrapping, padding or gaps, including whether the spacing is needed for aligned rows or connectors. Reload the editor, read `get_diagram_state` and check the rendered result. Deliver the verified compacted revision.
+   If the command fails, fix the cause and rerun. Never substitute the draft or a stale export. If unresolved, report the failure. Review warnings for low text fill, unnecessary wrapping, padding or gaps, including whether the spacing is needed for aligned rows or connectors. Open or refresh the editor inside Codex (see "Reaching the editor"), read `get_diagram_state` and check the rendered result. Deliver the verified compacted revision.
    For local edits preserve the latest manual layout and use `--input` alone on the updated XML. Use step 10 for explicit editor auto-layout.
-10. Use `set_diagram_xml` for new diagrams or explicit relayouts, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
+10. Only for live operations, open the editor inside Codex first. Skip this step for diagrams already saved in step 9. Use `set_diagram_xml` for explicit editor auto-layout, `edit_diagram` for local cell changes, and `append_diagram` for truncated XML as described below. Read the latest revision before a new request. Use a stable operation ID for each call and reuse it for transport retries. A corrected XML payload or changed operation set uses a new operation ID. Poll pending operations until applied or failed. Manual edits synchronize back into the project.
 
 ## Reaching the editor
 
-The same tools exist on two paths; use the first that is available.
+Use only the Codex inline widget or built-in browser. Never open a system browser, even if a tool's `next` suggests it. If neither internal view is available, link the saved file and report that live preview is unavailable. Do not submit operations that need an open editor in that case.
 
-1. **MCP tools** (`canvasanvil_canvas`, from the CanvasAnvil plugin): call `render_diagram_widget`. Showing it to the user is your job, in this order: (1) a host that renders MCP App widgets shows the editor in the conversation; (2) otherwise open the returned `browserUrl` yourself, right away, in the host's built-in browser or preview pane where the user can see it; (3) if you have no such tool, call `render_diagram_widget` again with `launch: true` to open the user's default browser; (4) hand the URL to the user only if all of that fails. The result's `next` repeats this.
+1. **MCP tools** (`canvasanvil_canvas`): call `render_diagram_widget` with only `projectDir`. If the widget appears in Codex, reuse it. Otherwise open its `browserUrl` only in the Codex built-in browser.
 2. **Command line** (no plugin needed; this folder carries the runtime in `runtime/`, Node 20+):
 
    ```bash
    node <skill-dir>/runtime/scripts/canvas.mjs open diagram <projectDir>
    ```
 
-   It prints the editor's `url` (`http://127.0.0.1:…`). Open it yourself in the host's built-in browser or preview pane; if you have no such tool, run the command again with `--launch` to open the user's default browser. Give the URL to the user only if both fail. Then run every tool below as
+   It prints the editor's `url` (`http://127.0.0.1:…`). Open it only in the Codex built-in browser. Run the tools below as
 
    ```bash
    node <skill-dir>/runtime/scripts/canvas.mjs call <tool> @args.json
@@ -48,7 +48,7 @@ The same tools exist on two paths; use the first that is available.
 
    with the same arguments as a JSON file (`projectDir` included). It prints the tool's JSON result. `canvas.mjs tools` lists the tools.
 
-On both paths the editor page must stay open: it applies queued changes with the website's code and saves the user's manual edits. Nothing changes on the canvas while it is closed.
+Keep the internal editor open for queued operations and manual edits. The file-based save in step 9 works without an open editor.
 
 ## Classification
 

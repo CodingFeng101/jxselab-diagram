@@ -114,6 +114,10 @@ node scripts/check-layout.mjs --input compact-demo.drawio
 
 ## 接入编辑器
 
+在 Codex 中生成新图时，Skill 先保存图稿，再打开或刷新内置画布。画布无法显示时，改用 Codex 内置浏览器。两者都不可用时，Skill 会提供已保存的 `.drawio` 文件链接，不会弹出系统浏览器窗口。
+
+排版时，脚本可能在后台以无界面模式运行 Chrome，测量文字实际占用的空间。这个步骤不会打开预览窗口。
+
 新图或整体重排时，[Skill 入口](SKILL.md) 使用下面的命令依次执行压缩、XML 校验、布局检查和保存。请把路径换成实际项目和草稿路径。成功后会更新该项目的画布版本，刷新已打开的编辑器即可查看。
 
 ```sh
@@ -134,7 +138,7 @@ node scripts/load-as-saved.mjs --project ./my-project --input draft.drawio --out
 | --- | --- |
 | [SKILL.md](SKILL.md) | 从用户需求到编辑器交付的完整流程 |
 | [compact-layout.mjs](scripts/compact-layout.mjs) | 文字测量、行列划分、图层压缩和连接点调整 |
-| [measure-layout.py](scripts/measure-layout.py) | 在本地浏览器测量文字、识别孤字和连线穿字 |
+| [measure-layout.py](scripts/measure-layout.py) | 在后台用无界面 Chrome 测量文字、识别孤字和连线穿字 |
 | [check-layout.mjs](scripts/check-layout.mjs) | 几何检查、留白提示和评分 |
 | [load-as-saved.mjs](scripts/load-as-saved.mjs) | 串联压缩和检查，写入画布快照 |
 | [compact-layout.test.mjs](tests/compact-layout.test.mjs) | 悬浮图标、列对齐、箭头间距和局部压缩的回归测试 |
